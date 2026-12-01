@@ -260,7 +260,9 @@ IntelliJ HTTP Client에서는 `backend/http/http-client.private.env.json`에 `lo
 
 - `type`은 `BUY`(매수) 또는 `SELL`(매도)이다. 현재는 지정가 주문만 지원한다.
 - 종목 ID·수량·가격은 양의 정수이며 주문 금액은 `long` 범위 이내여야 한다.
-- 성공하면 `201 Created`와 `PENDING` 주문을 반환한다. 주문 접수는 체결 완료를 의미하지 않는다.
+- 성공하면 `201 Created`와 주문을 반환한다. 엔진을 켜면 엔진 결과까지 반영된 상태(`PENDING`·부분체결·`COMPLETE`)이고, `vstock.engine.request-timeout` 안에 결과가 오지 않으면 `PENDING`으로 응답한 뒤 도착하는 대로 반영한다.
+- 가격은 엔진 범위(1 ~ 2,147,483,647) 안이어야 한다.
+- 엔진에 연결되지 않았으면 주문을 저장하지 않고 `503`을 반환한다.
 - 매수는 모든 종목의 미체결 매수 예약금을 잔고에서 제외하고 검사한다.
 - 매도는 해당 종목의 미체결 매도 예약 수량을 보유 수량에서 제외하고 검사한다.
 - 같은 회원의 주문 생성·취소는 회원 행 잠금과 하나의 트랜잭션으로 처리한다.
@@ -269,12 +271,13 @@ IntelliJ HTTP Client에서는 `backend/http/http-client.private.env.json`에 `lo
 
 `DELETE /orders/{orderId}`
 
-- 성공하면 `200 OK`와 `CANCELED` 주문을 반환한다. 주문 행은 삭제하지 않는다.
+- 성공하면 `200 OK`와 `CANCELED` 주문을 반환한다. 주문 행은 삭제하지 않는다. 엔진을 켜면 엔진의 취소 결과로 확정하며, 그 사이 이미 체결된 수량은 유지한다. 엔진 응답이 늦으면 `PENDING`으로 응답하고 결과가 오면 확정한다.
+- 엔진 접수·취소 결과를 기다리는 주문(`engineSyncStatus`가 `SYNCED`가 아님)은 `409`를 반환한다.
 - 로그인한 회원이 소유한 대기 주문만 취소할 수 있다. 다른 회원·봇의 주문은 없는 주문과 동일하게 `404`를 반환한다.
 - 일부 체결된 주문은 기존 `filledQuantity`를 유지하고 미체결 잔량의 예약만 해제한다.
 - 체결 완료·이미 취소된 주문은 `409 Conflict`를 반환한다.
 
-주문 접수·취소는 실제 잔고와 보유 수량을 증감하지 않는다. 예약은 `PENDING` 주문의 `quantity - filledQuantity`로 계산한다. 추후 체결 처리는 같은 회원 잠금 순서(회원 → 주문)를 따르고, 실제 잔고·보유 수량·체결 수량을 함께 갱신해야 한다.
+주문 접수·취소는 실제 잔고와 보유 수량을 증감하지 않는다. 예약은 `PENDING` 주문의 `quantity - filledQuantity`로 계산한다. 실제 잔고·보유 수량·체결 수량은 엔진 체결이 정산될 때 바뀐다([체결 엔진 연동](#체결-엔진-연동)).
 
 ### 현재가 조회
 
@@ -287,4 +290,74 @@ IntelliJ HTTP Client에서는 `backend/http/http-client.private.env.json`에 `lo
 - CSRF 헤더 누락 또는 불일치: `403 Forbidden`
 - 없는 회원·종목·주문 또는 로그인 회원이 소유하지 않은 주문: `404 Not Found`
 - 잔고·보유 수량 부족 또는 취소 불가능한 상태: `409 Conflict`
+- 체결 엔진에 연결되지 않음: `503 Service Unavailable`
 - IntelliJ HTTP Client 예시는 `http/orders.http`에 있다. DB에 존재하는 종목 ID를 지정한다. 매도하려면 로그인 회원의 보유 주식도 필요하다.
+
+---
+
+## 체결 엔진 연동
+
+엔진은 별도 저장소 [stock-matching-engine](https://github.com/capstone-hamburger/stock-matching-engine)의 C++ 서버다. 계약은 그 저장소의 `docs/backend-json-api.md`(develop `ad4a54f` 기준)를 따른다. 연결 코드는 `infra/engine`, 정산은 `domain/order/service`에 있다.
+
+### 실행
+
+```bash
+# 엔진 저장소에서 (Boost, nlohmann-json 필요)
+cmake --preset dev && cmake --build --preset dev
+./build/dev/app/matching_engine_server 127.0.0.1 9002 1   # 주소, 포트, DB 종목 ID
+```
+
+```properties
+# backend/.env
+VSTOCK_ENGINE_ENABLED=true
+VSTOCK_ENGINE_URL=ws://127.0.0.1:9002/
+```
+
+엔진 서버 하나가 한 종목을 맡는다. 종목을 늘리면 `vstock.engine.endpoints`에 `"[종목ID]": ws://...`를 추가하고 엔진도 그 종목 ID로 하나 더 띄운다. `enabled=false`(기본값)면 주문은 기존처럼 DB에만 저장된다.
+
+### 대응 관계
+
+| 엔진 필드 | 백엔드 값 |
+| --- | --- |
+| `orderId` | `orders.order_id` |
+| `stockId` | `stocks.stock_id` (엔진 실행 인자와 같아야 한다) |
+| `type` | `orders.type` (`BUY`/`SELL`) |
+| `userId` | 회원 `users.user_id`, 봇 `1,000,000,000,000,000,000 + bots.bot_id` (`EngineTraderId`) |
+| `price` / `quantity` | `orders.price` / 신규는 `orders.quantity`, 재접수는 잔량 |
+| `trades[].executedAt` | UTC epoch 밀리초 → `Instant` → `trades.executed_at`(Asia/Seoul) |
+| (세션) | 연결마다 새로 만드는 UUID → `trades.engine_session_id` |
+
+### 처리 흐름
+
+1. 주문 트랜잭션: 회원 잠금 → 예약 검사 → `PENDING`, `engineSyncStatus=SUBMITTING`으로 저장·커밋
+2. 커밋 뒤 엔진 전송. 연결 하나에서 보낸 순서대로 응답이 오므로 대기열 순서로 응답을 대응시킨다(`ERROR`에는 주문 ID가 없다).
+3. 응답 원문을 `engine_results`(수신함)에 별도 트랜잭션으로 저장
+4. 정산 트랜잭션 하나: 수신함 행 잠금 → 회원(ID 오름차순) → 주문(ID 오름차순) 잠금 → 체결마다 `trades` 저장, 양쪽 `filledQuantity`·상태, 회원 잔고·보유 주식 갱신, `TradeEvent` 발행 → 수신함 `processed=true`
+5. 커밋 뒤 `TradeEvent`가 현재가·봉·`/topic/stocks/{id}/price`로 이어진다(`trades[]` 순서대로).
+
+- 부분체결은 `PENDING` + `filledQuantity > 0`, 부분체결 후 취소는 `CANCELED` + `filledQuantity > 0`이다. 엔진 거절이나 미전송 주문은 `REJECTED`(예약 없음)다.
+- 매수 체결은 체결가로 잔고를 차감하고 평균 매입단가를 가중 평균으로 다시 계산한다. 지정가와의 차액은 예약에서 풀린다. 매도 체결은 잔고를 늘리고 보유 수량을 줄인다(0이면 행 삭제).
+- 봇은 무제한 자금 모델이라 잔고·보유 주식을 바꾸지 않고 주문 체결 수량만 반영한다.
+- 같은 응답을 다시 처리해도 수신함 `processed`와 `(engine_session_id, engine_trade_id)` 고유 제약 때문에 정산·시세는 한 번만 반영된다.
+
+### 장애와 복구
+
+| 상황 | 처리 |
+| --- | --- |
+| 연결 없음(전송 전) | 주문 저장 전 `503`. 준비 확인 뒤 끊긴 경우 엔진이 받지 않았으므로 `REJECTED`로 예약 해제 |
+| 전송 후 응답 유실·지연 | DB는 `SUBMITTING`/`CANCELING` 유지. 응답이 `stale-timeout` 넘게 없으면 연결을 끊고 재연결 복구 |
+| 정산 트랜잭션 실패(커밋 실패 등) | 수신함 행이 미처리로 남아 5초마다 재처리(최대 20회, 이후 수동 확인) |
+| `ERROR/INTERNAL_ERROR` | 처리 여부를 알 수 없어 연결을 끊고 재연결 복구 |
+| 서버·엔진 재시작, 재연결 | 연결마다 복구: 현재가 조회로 종목 확인 → 미처리 수신함 반영 → `CANCELING` 취소 재전송(`ORDER_NOT_FOUND`·`ALREADY_CANCELED`는 취소 확정) → 남은 `PENDING` 주문을 잔량으로 접수 순서대로 재전송. 엔진에 이미 있으면 `DUPLICATE_ORDER_ID`로 무시되고, 재시작된 엔진이면 호가창이 다시 쌓인다. 복구가 끝나기 전에는 주문을 받지 않는다 |
+| `SUBMITTING`인데 재전송 결과가 `DUPLICATE_ORDER_ID` | 엔진은 처리했지만 체결 내역을 잃었다. 엔진에 체결 재조회 API가 없어 자동 정산할 수 없으므로 `RECONCILE_REQUIRED`로 남기고 예약을 유지한다(취소 불가) |
+
+`RECONCILE_REQUIRED` 주문과 20회 실패한 수신함 행은 로그(ERROR)로 남는다. 운영자가 엔진 로그와 대조해 정리해야 한다.
+
+### 테스트
+
+- `OrderEngineIntegrationTest`: 테스트용 엔진(`FakeMatchingEngine`, 엔진 명세를 따르는 메모리 구현)으로 체결·부분체결·취소·경합·중복 응답·연결 실패·응답 유실·엔진 재시작·정산 실패 재처리를 확인한다.
+- `RealEngineIntegrationTest`: 실제 엔진 바이너리를 띄워 주문부터 정산, STOMP 시세·봉 푸시, 엔진 재시작 복구까지 확인한다. 바이너리 경로가 있을 때만 실행한다.
+
+```bash
+VSTOCK_ENGINE_BINARY=<엔진 저장소>/build/dev/app/matching_engine_server ./gradlew test
+```
