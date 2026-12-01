@@ -24,3 +24,12 @@ vstock:
   websocket:
     # 소켓 핸드셰이크를 허용할 프론트엔드 Origin. 프론트 스택·포트 확정 후 조정한다.
     allowed-origins: http://localhost:3000,http://localhost:5173
+  engine:
+    # 체결 엔진(stock-matching-engine) 연동. false면 주문은 DB에만 PENDING으로 저장된다.
+    enabled: ${VSTOCK_ENGINE_ENABLED:false}
+    # DB 종목 ID → 엔진 주소. 엔진은 같은 종목 ID로 실행한다: matching_engine_server 127.0.0.1 9002 1
+    endpoints:
+      "[1]": ${VSTOCK_ENGINE_URL:ws://127.0.0.1:9002/}
+    request-timeout: 3s
+    connect-timeout: 2s
+    stale-timeout: 30s

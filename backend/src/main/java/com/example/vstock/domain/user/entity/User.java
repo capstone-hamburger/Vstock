@@ -47,4 +47,9 @@ public class User extends BaseTimeEntity {
         this.balance = balance;
         this.investment = investment;
     }
+
+    /** 체결로 잔고를 바꾼다. 매수는 음수, 매도는 양수다. */
+    public void updateBalance(long delta) {
+        balance = Math.addExact(balance, delta);
+    }
 }
