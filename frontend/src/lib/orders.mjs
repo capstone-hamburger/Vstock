@@ -1,0 +1,33 @@
+// 주문 상태와 주문 입력 검증. 서버 OrderStatus는 PENDING(대기) · COMPLETE(체결) · CANCELED(취소)다.
+
+export const isOpen = order => order.status === 'PENDING' && order.remaining > 0;
+
+export function orderStatus(order) {
+  if (isOpen(order)) return order.filled > 0 ? '부분 체결' : '미체결';
+  if (order.status === 'COMPLETE' || order.filled >= order.quantity) return '체결 완료';
+  if (order.status === 'CANCELED') return order.filled > 0 ? '일부 체결 · 잔여 취소' : '취소 완료';
+  return order.status;
+}
+
+/** 서버 검증(@Positive, 금액 long 범위)과 같은 조건. 잔고·보유 수량은 서버가 409로 판단한다. */
+export function validOrder({quantity, price}) {
+  const q = Number(quantity), p = Number(price);
+  return Number.isSafeInteger(q) && q > 0 && q <= 2147483647
+    && Number.isSafeInteger(p) && p > 0 && Number.isSafeInteger(q * p);
+}
+
+/** 이 브라우저에서 접수한 주문을 최신 응답으로 갱신하고 최신순으로 정렬한다. */
+export function upsertOrder(orders, order) {
+  return [order, ...orders.filter(o => o.id !== order.id)].sort((a, b) => b.id - a.id);
+}
+
+const key = email => `vstock-orders:${email}`;
+export function loadOrders(storage, email) {
+  try {
+    const saved = JSON.parse(storage?.getItem(key(email)));
+    return Array.isArray(saved) ? saved.filter(o => o && Number.isSafeInteger(o.id)) : [];
+  } catch { return []; }
+}
+export function saveOrders(storage, email, orders) {
+  try { storage?.setItem(key(email), JSON.stringify(orders.slice(0, 100))); } catch { /* 저장소를 못 쓰면 메모리에만 둔다 */ }
+}
