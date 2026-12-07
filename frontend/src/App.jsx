@@ -3,7 +3,7 @@ import {createApiClient, sessionChanged} from './api/client.mjs';
 import {createVstockApi} from './api/vstock.mjs';
 import {createMarketStream} from './api/stream.mjs';
 import {pendingApis} from './api/pending-apis.mjs';
-import {useCandles, useStocks} from './hooks.js';
+import {useCandles, useOrderFeed, useOrderPolling, useStocks} from './hooks.js';
 import {Emblem, Empty, Icon, Modal, PendingFeature} from './components/common.jsx';
 import Login from './pages/Login.jsx';
 import Exchange from './pages/Exchange.jsx';
@@ -11,7 +11,8 @@ import Portfolio from './pages/Portfolio.jsx';
 import Competitions from './pages/Competitions.jsx';
 import News from './pages/News.jsx';
 import {fmt, money, kst} from './lib/format.mjs';
-import {loadOrders, loadPendingOrder, saveOrders, savePendingOrder, upsertOrder} from './lib/orders.mjs';
+import {canCancel, isOpen, loadPendingOrder, savePendingOrder, upsertOrder} from './lib/orders.mjs';
+import {isSessionLost} from './lib/order-feed.mjs';
 import {createSessionSync, randomId} from './lib/session.mjs';
 
 const sessionSync = createSessionSync(window);
@@ -47,7 +48,8 @@ function useClock() {
 function Market({session, onSessionLost, onLogout}) {
   const [page, setPage] = useState(() => pages[location.hash.slice(1)] ? location.hash.slice(1) : 'exchange');
   const [stockId, setStockId] = useState(null), [period, setPeriod] = useState('1m');
-  const [orders, setOrders] = useState(() => loadOrders(sessionStore, session));
+  // 서버 목록 API가 없을 때(404) 보여 줄, 이 화면에서 받은 주문·취소 응답
+  const [localOrders, setLocalOrders] = useState([]);
   const [pendingOrder, setPendingOrder] = useState(() => loadPendingOrder(sessionStore, session));
   const running = useRef(false);
   const [modal, setModal] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [toasts, setToasts] = useState([]);
@@ -60,6 +62,28 @@ function Market({session, onSessionLost, onLogout}) {
   const {stocks, error: stocksError} = useStocks(api, stream, true);
   useEffect(() => { if (stocks?.length && !stocks.some(s => s.id === stockId)) setStockId(stocks[0].id); }, [stocks, stockId]);
   const chart = useCandles(api, stream, stockId, period);
+
+  // 부모가 매 렌더마다 새 onSessionLost를 넘겨도 아래 조회 함수들이 바뀌지 않게 최신 값만 참조한다.
+  const sessionLostRef = useRef(onSessionLost);
+  sessionLostRef.current = onSessionLost;
+  const sessionLost = useCallback(failure => {
+    sessionLostRef.current(failure.status === 401 ? '세션이 만료됐어요. 다시 로그인해 주세요.' : failure.message);
+  }, []);
+  const loadOpen = useCallback(({cursor}) => api.fetchMyOrders({status: 'PENDING', cursor, size: 100}, session), [session]);
+  const loadAll = useCallback(({cursor}) => api.fetchMyOrders({cursor}, session), [session]);
+  const openFeed = useOrderFeed(loadOpen, {keep: isOpen, onSessionLost: sessionLost});
+  const allFeed = useOrderFeed(loadAll, {onSessionLost: sessionLost});
+  const refreshOrders = useCallback(options => { openFeed.feed.refresh(options); allFeed.feed.refresh(options); }, [openFeed.feed, allFeed.feed]);
+  const ordersReady = openFeed.status !== 'unavailable' && allFeed.status !== 'unavailable';
+  useOrderPolling(stream, ordersReady && openFeed.loaded ? openFeed.orders.filter(isOpen).map(o => o.stockId) : [], refreshOrders);
+  const fetchTrades = useCallback(async orderId => {
+    try { return await api.fetchOrderTrades(orderId, session); }
+    catch (failure) { if (isSessionLost(failure)) sessionLost(failure); throw failure; }
+  }, [session, sessionLost]);
+  const history = ordersReady ? {
+    open: openFeed, all: allFeed, fetchTrades,
+    retry: () => refreshOrders({force: true}),
+  } : null;
 
   useEffect(() => { function onHash() { if (pages[location.hash.slice(1)]) setPage(location.hash.slice(1)); } addEventListener('hashchange', onHash); return () => removeEventListener('hashchange', onHash); }, []);
   useEffect(() => { window.scrollTo(0, 0); document.getElementById('view')?.focus({preventScroll: true}); }, [page]);
@@ -86,25 +110,24 @@ function Market({session, onSessionLost, onLogout}) {
     try {
       const order = await action();
       if (!isCurrentSession(session)) return;
-      const updated = upsertOrder(orders, order);
-      saveOrders(sessionStore, session, updated);
-      setOrders(updated);
+      setLocalOrders(current => upsertOrder(current, order));
+      openFeed.feed.apply(order); allFeed.feed.apply(order);
+      refreshOrders({force: true});
       if (intent) rememberIntent(null);
       setModal(null); notify(success(order));
     } catch (failure) {
       if (!isCurrentSession(session)) return;
       if (intent && failure.code === 'ORDER_RESULT_UNKNOWN') return;
-      const sessionLost = failure.status === 401 || failure.code === 'USER_MISMATCH';
-      const retryBlocked = sessionLost || [0, 403, 429].includes(failure.status);
+      const lost = isSessionLost(failure);
+      const retryBlocked = lost || [0, 403, 429].includes(failure.status);
       if (intent && !(pendingOrder && retryBlocked)) rememberIntent(null);
-      if (sessionLost) {
-        onSessionLost(failure.status === 401 ? '세션이 만료됐어요. 다시 로그인해 주세요.' : failure.message);
-        return;
-      }
+      if (lost) { sessionLost(failure); return; }
+      // 취소 409(이미 체결·취소)처럼 서버 상태가 화면과 달라졌을 수 있어 목록을 다시 받는다.
+      if (!intent) refreshOrders({force: true});
       setError(failure.message); notify(failure.message, 'error');
     } finally { running.current = false; setBusy(false); }
   }
-  const stockName = id => stocks?.find(s => s.id === id)?.name || `종목 ${id}`;
+  const stockName = (id, fallback) => stocks?.find(s => s.id === id)?.name || fallback || `종목 ${id}`;
   function submitOrder(order) {
     const intent = pendingOrder ?? {order, key: randomId()};
     return run(() => api.createOrder(intent, session),
@@ -118,14 +141,17 @@ function Market({session, onSessionLost, onLogout}) {
     : !stocks.length ? <section className="panel"><Empty title="등록된 종목이 없어요."/></section>
     : <>
       {page === 'exchange' && stock && <Exchange stocks={stocks} stockId={stockId} onSelect={select} chart={chart} period={period} setPeriod={setPeriod} book={null}
-        orders={orders} onOrder={order => setModal({type: 'order', order})} onCancel={order => setModal({type: 'cancel', order})}
+        orders={localOrders} history={history} onOrder={order => setModal({type: 'order', order})} onCancel={order => setModal({type: 'cancel', order})}
         onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady}/>}
-      {page === 'portfolio' && <Portfolio stocks={stocks} orders={orders} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
+      {page === 'portfolio' && <Portfolio stocks={stocks} orders={localOrders} history={history} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
       {page === 'competitions' && <Competitions/>}
       {page === 'news' && <News onExchange={() => navigate('exchange')}/>}
     </>;
 
   const modalStock = modal?.order && stocks?.find(s => s.id === modal.order.stockId);
+  // 확인창이 열린 동안 재조회로 바뀐 잔량·취소 가능 여부를 반영한다.
+  const cancelTarget = modal?.type === 'cancel'
+    ? (history ? [...openFeed.orders, ...allFeed.orders] : localOrders).find(o => o.id === modal.order.id) ?? modal.order : null;
   return <>
     <a className="skip-link" href="#view">본문으로 바로가기</a>
     <div className="app-shell">
@@ -169,7 +195,10 @@ function Market({session, onSessionLost, onLogout}) {
           </button>
         </div>
       </>}
-      {modal.type === 'cancel' && <><div className="modal-body"><p className="modal-lead">남은 {fmt(modal.order.remaining)}주 주문을 취소할까요?</p><p className="muted">이미 체결된 거래는 유지되고, 남은 주문만 취소돼요.</p></div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy} onClick={() => cancelOrder(modal.order)}>{busy ? '취소 중…' : '주문 취소하기'}</button></div></>}
+      {modal.type === 'cancel' && cancelTarget && <><div className="modal-body">
+        <p className="modal-lead">{stockName(cancelTarget.stockId, cancelTarget.stockName)} 남은 {fmt(cancelTarget.remaining)}주 주문을 취소할까요?</p>
+        <p className="muted">{canCancel(cancelTarget) ? '이미 체결된 거래는 유지되고, 남은 주문만 취소돼요.' : isOpen(cancelTarget) ? '주문을 시장에 반영하는 중이라 지금은 취소할 수 없어요. 잠시 후 다시 시도해 주세요.' : '이미 체결됐거나 종료된 주문이에요.'}</p>
+      </div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy || !canCancel(cancelTarget)} onClick={() => cancelOrder(cancelTarget)}>{busy ? '취소 중…' : '주문 취소하기'}</button></div></>}
       {modal.type === 'company' && <><div className="modal-body"><span className="pill">교육용 가상 기업</span><h3 className="modal-lead">{modal.stock.name} 기업 소개</h3><PendingFeature title="기업 소개 준비 중" apis={[pendingApis.company]}/></div><div className="modal-actions"><button className="button primary" onClick={close}>확인했어요</button></div></>}
       {modal.type === 'logout' && <><div className="modal-body"><p>현재 계정에서 로그아웃할까요? 미체결 주문은 시장에 유지돼요.</p></div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy} onClick={async () => { setBusy(true); try { await onLogout(); } finally { setBusy(false); } }}>로그아웃</button></div></>}
       {modal.type === 'guide' && <><div className="modal-body"><div className="guide-steps"><div><b>01</b><span><strong>시장을 읽어보세요</strong>가상 기업의 차트와 현재가를 살펴보세요. 체결이 일어나면 실시간으로 갱신돼요.</span></div><div><b>02</b><span><strong>나의 판단으로 주문하세요</strong>원하는 가격과 수량으로 지정가 주문을 넣어요. 남은 수량은 직접 취소할 때까지 유지돼요.</span></div><div><b>03</b><span><strong>자산과 성과를 기록하세요</strong>자산·대회 화면은 서버 기능이 준비되는 대로 열려요.</span></div></div><p className="guide-note">실제 주식이나 현금을 거래하지 않아요. 가격은 서버의 주문 체결 결과로 결정돼요.</p></div><div className="modal-actions"><button className="button primary" onClick={close}>이해했어요</button></div></>}

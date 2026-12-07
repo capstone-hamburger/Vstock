@@ -23,21 +23,40 @@ export function toStock(response) {
   };
 }
 
-/** POST /orders, DELETE /orders/{id} 응답 → 화면용 주문. */
+/**
+ * 주문 응답 → 화면용 주문. POST /orders·DELETE /orders/{id}의 주문 응답과
+ * GET /users/me/orders의 항목(OrderSummaryResponse)을 함께 받는다.
+ * 목록 항목에만 있는 값(stockName, remainingQuantity, averageFilledPrice, cancelable)이 없으면 null로 둔다.
+ */
 export function toOrder(response) {
+  const filled = response.filledQuantity ?? 0;
   return {
     id: response.orderId,
-    userId: response.userId,
+    userId: response.userId ?? null,
     stockId: response.stockId,
+    stockName: response.stockName ?? null,
     side: response.type === 'SELL' ? 'sell' : 'buy',
-    status: response.status, // PENDING | COMPLETE | CANCELED
+    status: response.status, // PENDING | COMPLETE | CANCELED | REJECTED
     quantity: response.quantity,
-    filled: response.filledQuantity,
-    remaining: Math.max(0, response.quantity - response.filledQuantity),
+    filled,
+    // 서버 규칙: PENDING이면 quantity - filledQuantity, 그 외 0
+    remaining: Number.isSafeInteger(response.remainingQuantity) ? response.remainingQuantity
+      : response.status === 'PENDING' ? Math.max(0, response.quantity - filled) : 0,
+    averagePrice: Number.isFinite(response.averageFilledPrice) ? response.averageFilledPrice : null,
+    cancelable: typeof response.cancelable === 'boolean' ? response.cancelable : null,
     price: response.price,
     createdAt: response.createdAt,
   };
 }
+
+/** GET /users/me/orders/{orderId}/trades의 체결 한 건 → 화면용 체결. */
+export function toTrade(response) {
+  return {id: response.tradeId, price: response.price, quantity: response.quantity, executedAt: response.executedAt};
+}
+
+export const ORDER_PAGE_SIZE = 20;
+const ORDER_STATUSES = ['PENDING', 'COMPLETE', 'CANCELED', 'REJECTED'];
+const positiveId = value => Number.isSafeInteger(value) && value > 0;
 
 /** 봉 시작 시각(epoch 초)이 KST 기준 오늘인지. */
 export function isTodayKst(epochSeconds, now = Date.now()) {
@@ -143,6 +162,43 @@ export function createVstockApi(client) {
     }
   }
 
+  /**
+   * GET /users/me/orders. 최신순 커서 페이지. 회원은 서버가 세션에서 정하고, 화면이 아는 회원과 같은지는
+   * 요청 전후로 확인한다(client.request의 session 규칙). status는 문자열 하나나 배열.
+   */
+  async function fetchMyOrders({status, stockId, cursor, size = ORDER_PAGE_SIZE} = {}, session) {
+    const statuses = [].concat(status ?? []);
+    if (statuses.some(value => !ORDER_STATUSES.includes(value))) throw new RangeError(`지원하지 않는 주문 상태입니다: ${statuses}`);
+    const query = new URLSearchParams({size: String(size)});
+    if (statuses.length) query.set('status', statuses.join(','));
+    if (stockId != null) query.set('stockId', String(stockId));
+    if (cursor != null) query.set('cursor', String(cursor));
+    try {
+      const data = await request(`/users/me/orders?${query}`, {session, headers: orderHeaders(session)});
+      if (!data || !Array.isArray(data.orders) || !data.orders.every(order => positiveId(order?.orderId))) {
+        throw new ApiError('주문 내역 응답을 읽지 못했어요.');
+      }
+      return {orders: data.orders.map(toOrder), nextCursor: positiveId(data.nextCursor) ? data.nextCursor : null};
+    } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      throw error;
+    }
+  }
+
+  /** GET /users/me/orders/{orderId}/trades. 체결 시각 오름차순. 본인 주문이 아니거나 없으면 404. */
+  async function fetchOrderTrades(orderId, session) {
+    try {
+      const data = await request(`/users/me/orders/${encodeURIComponent(orderId)}/trades`, {session, headers: orderHeaders(session)});
+      if (data?.orderId !== orderId || !Array.isArray(data.trades) || !data.trades.every(trade => positiveId(trade?.tradeId))) {
+        throw new ApiError('체결 내역 응답을 읽지 못했어요.');
+      }
+      return data.trades.map(toTrade);
+    } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      throw error;
+    }
+  }
+
   async function cancelOrder(orderId, session) {
     try {
       const data = await request(`/orders/${encodeURIComponent(orderId)}`, {
@@ -158,5 +214,5 @@ export function createVstockApi(client) {
     }
   }
 
-  return {login, logout, fetchSession, clearCsrf: client.clearCsrf, fetchStock, fetchStocks, fetchCandles, createOrder, cancelOrder};
+  return {login, logout, fetchSession, clearCsrf: client.clearCsrf, fetchStock, fetchStocks, fetchCandles, createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades};
 }

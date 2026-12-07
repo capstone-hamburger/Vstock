@@ -34,7 +34,7 @@ npm run build    # dist/ 에 생성
 
 | 이름 | 기본값 | 설명 |
 | --- | --- | --- |
-| `VITE_API_TARGET` | `http://localhost:8080` | 개발 서버가 `/auth`, `/orders`, `/stocks`, `/ws`를 넘길 백엔드 주소 |
+| `VITE_API_TARGET` | `http://localhost:8080` | 개발 서버가 `/auth`, `/orders`, `/stocks`, `/users`, `/ws`를 넘길 백엔드 주소 |
 
 다른 포트의 백엔드를 쓰려면 `VITE_API_TARGET=http://localhost:18080 npm run dev`처럼 지정한다.
 
@@ -52,7 +52,7 @@ src/
 │   ├── vstock.mjs        # 백엔드 엔드포인트와 응답 변환
 │   ├── stream.mjs        # STOMP(/ws) 구독
 │   └── pending-apis.mjs  # 아직 없는 API 목록 (화면의 준비 상태 표시에 사용)
-├── lib/                  # 표시 형식, 차트 계산, 주문 상태 (순수 함수, 테스트 대상)
+├── lib/                  # 표시 형식, 차트 계산, 주문 상태, 주문 목록 재조회 규칙 (순수 함수, 테스트 대상)
 ├── components/           # 공통 UI, 캔들 차트, 호가창, 주문 입력, 주문 내역
 └── pages/                # 거래소, 내 자산, 투자 대회, 시장 뉴스, 시장 개요, 로그인
 ```
@@ -72,12 +72,16 @@ src/
 | 차트 | `GET /stocks/{stockId}/candles?interval=&limit=` | 간격 `1m, 10m, 1h, 1d, 1M`. 화면은 120개 요청(서버 기본 300, 최대 1000) |
 | 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 결과 확인이 필요하면 같은 요청 본문과 `Idempotency-Key`로 재전송. 201 + 주문. 잔고·보유 부족 409 |
 | 주문 취소 | `DELETE /orders/{orderId}` | 200 + 주문. 이미 체결·취소면 409 |
+| 내 주문 목록 | `GET /users/me/orders?status=&cursor=&size=` → `{orders, nextCursor}` | 미체결 탭은 `status=PENDING&size=100`, 전체 탭은 `size=20`에 커서 '더보기'. `X-Expected-User-Id`를 함께 보낸다 |
+| 주문별 체결 | `GET /users/me/orders/{orderId}/trades` → `{orderId, trades}` | 주문 행을 펼치면 시각·가격·수량을 보여 준다 |
 | 현재가 | `SUB /topic/stocks/{stockId}/price` | `{stockId, price, quantity, executedAt}` |
 | 봉 | `SUB /topic/stocks/{stockId}/candles/{interval}` | 같은 `time`의 봉을 교체. REST 응답 `seq` 이하 메시지는 버린다 |
 
-주문 상태는 `PENDING`(미체결·부분 체결) · `COMPLETE`(체결 완료) · `CANCELED`(취소)로 표시한다. 전일 종가와 당일 고가·저가·거래량은 일봉(`interval=1d&limit=2`)에서 KST 기준으로 계산하고, 현재가 메시지로 갱신한다. 소켓이 다시 연결되면 종목과 차트를 REST로 다시 받는다.
+주문 상태는 `PENDING`(미체결·부분 체결) · `COMPLETE`(체결 완료) · `CANCELED`(취소) · `REJECTED`(주문 거부)로 표시한다. 전일 종가와 당일 고가·저가·거래량은 일봉(`interval=1d&limit=2`)에서 KST 기준으로 계산하고, 현재가 메시지로 갱신한다. 소켓이 다시 연결되면 종목과 차트를 REST로 다시 받는다.
 
-로그인과 새로고침 시 서버가 확인한 회원 ID로 탭의 주문 내역을 구분한다. 다른 탭에서 로그인하거나 로그아웃하면 기존 화면을 로그인 화면으로 돌린다. 주문 생성과 취소의 `X-Expected-User-Id`는 서버가 인증된 회원과 비교하는 값이다. 주문의 소유자는 서버가 인증 정보로 결정한다. 서버가 `409 USER_MISMATCH`를 반환하면 다시 로그인해야 한다.
+주문 목록은 서버에서 받는다. 주문·취소 직후 한 번, 미체결 주문이 있는 동안에는 그 종목의 현재가 메시지(체결 신호)를 받을 때마다 다시 조회한다. 재조회는 최소 2초 간격이고 진행 중인 요청과 합치며, 탭이 숨겨진 동안은 멈췄다가 다시 보이면 한 번 받는다. 취소 확인창은 서버의 `remainingQuantity`를 쓰고, `cancelable=false`인 주문은 취소 버튼을 비활성화한다. 서버가 목록 API에 404를 주면 '준비 중'을 표시하고, 이 화면에서 받은 주문·취소 응답만 보여 준다.
+
+조회 요청도 주문과 같이 세션 확인 토큰의 회원과 화면의 회원이 같은지 확인하고, 응답이 온 사이 다른 탭에서 계정이 바뀌면 응답을 버린다. 다른 탭에서 로그인하거나 로그아웃하면 기존 화면을 로그인 화면으로 돌린다. 주문 생성과 취소의 `X-Expected-User-Id`는 서버가 인증된 회원과 비교하는 값이다. 주문의 소유자는 서버가 인증 정보로 결정한다. 서버가 `409 USER_MISMATCH`를 반환하면 다시 로그인해야 한다.
 
 실거래소 화면에는 위 회원 확인 및 주문 헤더 계약을 지원하는 백엔드가 필요하다. 응답이 끊긴 주문은 탭의 세션 저장소에 남은 같은 요청 본문과 멱등 키로 다시 보낼 수 있다. 앞선 요청이 접수되지 않았다면 재전송 시 접수될 수 있다.
 
@@ -88,7 +92,7 @@ src/
 | `POST /auth/signup` | 회원가입 탭 |
 | `GET /stocks` | 종목 목록. 지금은 `/stocks/1`부터 404가 나올 때까지 조회한다 |
 | `GET /users/me/account`, `GET /users/me/stocks` | 주문 가능 금액·예약금·보유 종목·평가손익 (내 자산, 주문 패널) |
-| `GET /orders?status=PENDING` 또는 `SUB /user/queue/orders` | 주문 목록과 체결 결과 갱신. 지금은 이 브라우저에서 접수·취소한 주문의 응답만 보여 준다 |
+| `SUB /user/queue/orders` | 내 주문 체결·취소 알림. 지금은 현재가 메시지를 신호로 주문 목록을 다시 조회한다 |
 | `/topic/stocks/{id}/orderbook` 발행 데이터 | 호가창. 경로는 있으나 발행 코드와 payload 형식이 없다 |
 | `GET /users/me/equity-history` | 일별 자산 기록 |
 | `GET /competitions` | 투자 대회와 순위 |

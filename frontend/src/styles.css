@@ -169,3 +169,38 @@ body:has(.auth-page){padding-bottom:0}.auth-page{min-height:100dvh;background:li
 .history-actions .pending-feature{min-height:0;padding:14px 10px}
 .presentation-badge{background:#fff4e5;color:#b25e00;font-weight:600}
 .auth-card a.button{display:flex;align-items:center;justify-content:center;gap:6px}
+/* Vstock: 서버 주문 내역 — 체결 목록 펼치기, 평균 체결가, 모바일 카드 배치 */
+.orders-table .order-row.expandable{cursor:pointer}
+.orders-table .order-row.expanded td{border-bottom-color:transparent}
+.orders-table .order-average{color:#8b95a1;font-size:11px}
+.orders-table .order-actions .text-button+.text-button{margin-left:2px}
+.order-toggle svg{transition:transform .16s ease}
+.order-row.expanded .order-toggle svg{transform:rotate(90deg)}
+.status-badge.rejected{background:#fff0f0;color:#d94b45}
+.orders-table .text-button:disabled{color:#c1c7cd;background:none;cursor:not-allowed}
+.orders-table tbody tr.trade-row:hover{background:transparent}
+.orders-table .trade-row td{height:auto;padding:0 22px 16px;text-align:left;white-space:normal}
+.trade-list{max-width:560px;padding:12px 16px;border-radius:10px;background:#f9fafb;font-size:13px}
+.trade-list ol{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.trade-list li{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,.7fr);gap:12px;align-items:center;font-variant-numeric:tabular-nums}
+.trade-list li>*:not(:first-child){text-align:right}
+.trade-list li b{color:#333d4b;font-weight:600}
+.trade-list .trade-head{color:#8b95a1;font-size:11px}
+.trade-list .form-error{display:block}
+@media(max-width:660px){
+  .orders-table.data-table{min-width:0;white-space:normal}
+  .orders-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .orders-table tbody tr.order-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px;padding:14px 17px;border-bottom:1px solid #f0f2f6}
+  .orders-table.data-table td,.orders-table.data-table td:first-child,.orders-table.data-table td:last-child{display:block;height:auto;padding:0;border:0;text-align:left;font-size:13px}
+  .orders-table td:first-child{grid-column:1/3;min-width:0}
+  .orders-table td.order-status{grid-column:3;grid-row:1;justify-self:end}
+  .orders-table td[data-label]::before{content:attr(data-label);display:block;margin-bottom:3px;color:#8b95a1;font-size:11px}
+  .orders-table.data-table td.order-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:4px}
+  .orders-table.data-table td.order-actions:empty{display:none}
+  .orders-table .order-row.expanded{border-bottom-color:transparent}
+  .orders-table tbody tr.trade-row{display:block;border-bottom:1px solid #f0f2f6}
+  .orders-table.data-table .trade-row td{display:block;padding:0 17px 14px}
+  .orders-table .table-stock{max-width:100%}
+  .orders-table .table-stock>span{min-width:0;overflow-wrap:anywhere}
+  .trade-list{padding:10px 12px;font-size:12px}
+}

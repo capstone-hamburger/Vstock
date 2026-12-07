@@ -273,3 +273,92 @@ test('일봉으로 전일 종가와 당일 통계를 계산한다 (KST 기준)',
 test('주문 응답의 체결 수량으로 잔여 수량을 계산한다', () => {
   assert.equal(toOrder({orderId: 1, userId: 1, stockId: 1, type: 'BUY', status: 'PENDING', quantity: 10, filledQuantity: 4, price: 1}).remaining, 6);
 });
+
+const summary = {
+  orderId: 12, stockId: 1, stockName: '브이스톡', type: 'BUY', status: 'PENDING', price: 10000,
+  quantity: 10, filledQuantity: 4, remainingQuantity: 6, averageFilledPrice: 10000, cancelable: false, createdAt: '2026-12-08T00:06:12',
+};
+
+test('주문 목록은 필터·커서를 쿼리로 보내고 회원을 확인한 뒤 화면용 주문으로 바꾼다', async () => {
+  const {fetcher, calls} = fakeServer({
+    'GET /auth/csrf': () => csrf('t1', account),
+    'GET /users/me/orders': () => ({body: {orders: [summary], nextCursor: 11}}),
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  const page = await api.fetchMyOrders({status: ['PENDING', 'REJECTED'], cursor: 20, size: 50}, account);
+  const call = calls.at(-1);
+  assert.equal(call.path, '/users/me/orders?size=50&status=PENDING%2CREJECTED&cursor=20');
+  assert.equal(call.method, 'GET');
+  assert.equal(call.headers['X-Expected-User-Id'], '1');
+  assert.equal(call.headers['X-CSRF-TOKEN'], undefined, '조회에는 CSRF 토큰을 싣지 않는다');
+  assert.equal(page.nextCursor, 11);
+  assert.deepEqual(page.orders[0], {
+    id: 12, userId: null, stockId: 1, stockName: '브이스톡', side: 'buy', status: 'PENDING', quantity: 10, filled: 4,
+    remaining: 6, averagePrice: 10000, cancelable: false, price: 10000, createdAt: '2026-12-08T00:06:12',
+  });
+  assert.equal((await api.fetchMyOrders({}, account)).nextCursor, 11);
+  assert.equal(calls.at(-1).path, '/users/me/orders?size=20');
+  await assert.rejects(api.fetchMyOrders({status: 'OPEN'}, account), RangeError);
+});
+
+test('주문 목록은 로그인한 회원이 다르거나 비로그인이면 요청하지 않는다', async () => {
+  let owner = otherAccount;
+  const {fetcher, calls} = fakeServer({
+    'GET /auth/csrf': () => csrf('t', owner),
+    'GET /users/me/orders': () => ({body: {orders: [], nextCursor: null}}),
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  await assert.rejects(api.fetchMyOrders({}, account), {code: 'USER_MISMATCH'});
+  api.clearCsrf(); owner = {userId: null, email: null};
+  await assert.rejects(api.fetchMyOrders({}, account), {status: 401});
+  assert.equal(calls.filter(c => c.path.startsWith('/users/me/orders')).length, 0);
+});
+
+test('주문 목록 응답이 온 사이 다른 탭에서 계정이 바뀌면 응답을 버린다', async () => {
+  let current = true;
+  const {fetcher} = fakeServer({
+    'GET /auth/csrf': () => csrf('t', account),
+    'GET /users/me/orders': () => { current = false; return {body: {orders: [summary], nextCursor: null}}; },
+  });
+  const api = createVstockApi(createApiClient({fetcher, isCurrentSession: () => current}));
+  await assert.rejects(api.fetchMyOrders({}, account), {code: 'USER_MISMATCH'});
+});
+
+test('서버에 주문 목록 API가 없으면 404를 그대로 알리고, 형식이 다른 응답은 거절한다', async () => {
+  let route = null;
+  const {fetcher} = fakeServer({
+    'GET /auth/csrf': () => csrf('t', account),
+    'GET /users/me/orders': () => route,
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  route = {status: 404};
+  await assert.rejects(api.fetchMyOrders({}, account), {status: 404});
+  route = {body: {orders: [{...summary, orderId: 'x'}], nextCursor: null}};
+  await assert.rejects(api.fetchMyOrders({}, account), /주문 내역 응답/);
+});
+
+test('주문별 체결 목록을 받아 시각·가격·수량으로 바꾼다', async () => {
+  const {fetcher, calls} = fakeServer({
+    'GET /auth/csrf': () => csrf('t', account),
+    'GET /users/me/orders/12/trades': () => ({body: {orderId: 12, trades: [
+      {tradeId: 301, price: 10250, quantity: 3, executedAt: '2026-12-08T09:01:02.120'},
+      {tradeId: 302, price: 10260, quantity: 4, executedAt: '2026-12-08T09:01:02.120'},
+    ]}}),
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  const trades = await api.fetchOrderTrades(12, account);
+  assert.equal(calls.at(-1).headers['X-Expected-User-Id'], '1');
+  assert.deepEqual(trades, [
+    {id: 301, price: 10250, quantity: 3, executedAt: '2026-12-08T09:01:02.120'},
+    {id: 302, price: 10260, quantity: 4, executedAt: '2026-12-08T09:01:02.120'},
+  ]);
+  await assert.rejects(api.fetchOrderTrades(13, account), {status: 404});
+});
+
+test('목록에 없는 값은 주문 응답 규칙으로 채운다 (끝난 주문 잔량 0, 평균가·취소 가능 여부 없음)', () => {
+  const canceled = toOrder({orderId: 1, userId: 1, stockId: 1, type: 'SELL', status: 'CANCELED', quantity: 10, filledQuantity: 4, price: 1});
+  assert.equal(canceled.remaining, 0);
+  assert.equal(canceled.averagePrice, null);
+  assert.equal(canceled.cancelable, null);
+  assert.equal(toOrder({...summary, status: 'REJECTED', remainingQuantity: 0, averageFilledPrice: null}).averagePrice, null);
+});

@@ -1,6 +1,7 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {dailyStats} from './api/vstock.mjs';
 import {mergeCandle, seriesFromResponse} from './lib/chart.mjs';
+import {createOrderFeed, initialFeedState} from './lib/order-feed.mjs';
 
 /** 소켓이 다시 연결될 때마다 바뀌는 값. 끊긴 동안 놓친 변경을 REST로 다시 받는 데 쓴다. */
 export function useReconnectKey(stream) {
@@ -78,4 +79,46 @@ export function useCandles(api, stream, stockId, period) {
     return () => { active = false; stop?.(); };
   }, [api, stream, stockId, period, reconnect]);
   return chart;
+}
+
+const pageHidden = () => typeof document !== 'undefined' && document.hidden;
+
+/**
+ * 서버 주문 목록 한 갈래(order-feed.mjs). load가 바뀌면 새로 만든다.
+ * 화면이 숨겨진 동안은 요청하지 않고, 다시 보이면 놓친 재조회를 한 번 한다.
+ */
+export function useOrderFeed(load, {keep, onSessionLost} = {}) {
+  const [state, setState] = useState(initialFeedState);
+  const callbacks = useRef({keep, onSessionLost});
+  callbacks.current = {keep, onSessionLost};
+  const feed = useMemo(() => createOrderFeed({
+    load, onChange: setState, isPaused: pageHidden,
+    keep: order => callbacks.current.keep?.(order) ?? true,
+    onSessionLost: error => callbacks.current.onSessionLost?.(error),
+  }), [load]);
+  useEffect(() => {
+    feed.start();
+    const onVisibility = () => { if (!pageHidden()) feed.resume(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { feed.stop(); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [feed]);
+  return {...state, feed};
+}
+
+/**
+ * 미체결 주문이 있는 종목의 현재가 메시지(체결이 일어났다는 신호)마다 refresh를 부른다.
+ * 소켓이 다시 연결되면 끊긴 동안의 변경을 받기 위해 한 번 부른다. 간격 제한과 중복 합치기는 refresh가 한다.
+ */
+export function useOrderPolling(stream, stockIds, refresh) {
+  const latest = useRef(refresh);
+  latest.current = refresh;
+  const ids = [...new Set(stockIds)].sort((a, b) => a - b).join(',');
+  useEffect(() => stream?.onConnect(() => latest.current()), [stream]);
+  useEffect(() => {
+    if (!stream || !ids) return;
+    const stops = ids.split(',').map(Number).map(id => stream.subscribePrice(id, message => {
+      if (message?.stockId === id) latest.current();
+    }));
+    return () => stops.forEach(stop => stop());
+  }, [stream, ids]);
 }
