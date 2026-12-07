@@ -16,7 +16,7 @@ function readFavorites() {
  * 거래 화면: 종목 선택 · 차트 · 호가창 · 주문 입력 · 주문 내역.
  * chart = {candles, loading, error}는 부모가 서버(또는 발표용 데이터)에서 받아 넘긴다.
  */
-export default function Exchange({stocks, stockId, onSelect, chart, period, setPeriod, book, orders, onOrder, onCancel, onCompany, disabled, account, streamReady, presentation = false}) {
+export default function Exchange({stocks, stockId, onSelect, chart, period, setPeriod, book, orders, onOrder, onCancel, onCompany, disabled, orderPending, account, streamReady, presentation = false}) {
   const stock = stocks.find(s => s.id === stockId) || stocks[0];
   const [search, setSearch] = useState(''), [filter, setFilter] = useState('all'), [sector, setSector] = useState('all'), [favorites, setFavorites] = useState(readFavorites);
   const [showMA, setShowMA] = useState(true), [price, setPrice] = useState(stock.price);
@@ -70,7 +70,7 @@ export default function Exchange({stocks, stockId, onSelect, chart, period, setP
         </div>
       </section>
       <OrderBook stock={stock} book={book} onPick={setPrice} presentation={presentation}/>
-      <OrderForm stock={stock} price={price} setPrice={setPrice} onOrder={onOrder} disabled={disabled} presentation={presentation} account={account}/>
+      <OrderForm stock={stock} price={price} setPrice={setPrice} onOrder={onOrder} disabled={disabled || orderPending} presentation={presentation} account={account}/>
     </div>
     <Orders {...{orders, stocks, onSelect, onCancel, disabled, presentation}}/>
   </>;

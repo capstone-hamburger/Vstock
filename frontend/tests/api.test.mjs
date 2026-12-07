@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createApiClient} from '../src/api/client.mjs';
 import {createVstockApi, dailyStats, toOrder, toStock} from '../src/api/vstock.mjs';
+import {loadPendingOrder, savePendingOrder} from '../src/lib/orders.mjs';
+import {createSessionSync, randomId} from '../src/lib/session.mjs';
+
+const account = {userId: 1, email: 'a@b.c'};
+const otherAccount = {userId: 2, email: 'b@b.c'};
+const intent = {order: {stockId: 1, side: 'buy', quantity: 3, price: 100}, key: 'intent-1'};
+const placedOrder = {orderId: 7, userId: 1, stockId: 1, type: 'BUY', status: 'PENDING', quantity: 3, filledQuantity: 0, price: 100};
+const csrf = (token, session) => ({body: {token, headerName: 'X-CSRF-TOKEN', ...session}});
 
 function fakeServer(routes) {
   const calls = [];
@@ -17,9 +25,9 @@ function fakeServer(routes) {
 test('로그인은 CSRF 토큰을 받아 URL 인코딩 폼으로 보내고, 성공 후 토큰을 다시 받는다', async () => {
   let token = 0;
   const {fetcher, calls} = fakeServer({
-    'GET /auth/csrf': () => ({body: {token: `t${++token}`, headerName: 'X-CSRF-TOKEN', parameterName: '_csrf'}}),
+    'GET /auth/csrf': () => csrf(`t${++token}`, token === 1 ? {userId: null, email: null} : account),
     'POST /auth/login': () => ({status: 204}),
-    'POST /orders': () => ({status: 201, body: {orderId: 7, userId: 1, stockId: 1, type: 'BUY', status: 'PENDING', quantity: 3, filledQuantity: 0, price: 100, createdAt: '2026-12-01T10:00:00'}}),
+    'POST /orders': () => ({status: 201, body: placedOrder}),
   });
   const api = createVstockApi(createApiClient({fetcher}));
   await api.login('a@b.c', 'p&w=1');
@@ -27,24 +35,135 @@ test('로그인은 CSRF 토큰을 받아 URL 인코딩 폼으로 보내고, 성�
   assert.equal(login.headers['Content-Type'], 'application/x-www-form-urlencoded');
   assert.equal(login.headers['X-CSRF-TOKEN'], 't1');
   assert.equal(login.body, 'email=a%40b.c&password=p%26w%3D1');
-  const order = await api.createOrder({stockId: 1, side: 'buy', quantity: 3, price: 100});
+  const session = await api.fetchSession({email: 'A@b.c'});
+  assert.deepEqual(session, account);
+  const order = await api.createOrder(intent, session);
   assert.equal(calls.at(-1).headers['X-CSRF-TOKEN'], 't2', '로그인 뒤에는 새 토큰을 써야 한다');
+  assert.equal(calls.at(-1).headers['X-Expected-User-Id'], '1');
   assert.deepEqual(JSON.parse(calls.at(-1).body), {stockId: 1, type: 'BUY', quantity: 3, price: 100});
   assert.equal(order.id, 7);
   assert.equal(order.remaining, 3);
 });
 
-test('403이면 CSRF 토큰을 한 번 다시 받아 재시도한다', async () => {
+test('같은 회원의 주문 취소는 403 후 CSRF 토큰을 한 번 갱신한다', async () => {
   let token = 0, attempts = 0;
   const {fetcher} = fakeServer({
-    'GET /auth/csrf': () => ({body: {token: `t${++token}`, headerName: 'X-CSRF-TOKEN'}}),
+    'GET /auth/csrf': () => csrf(`t${++token}`, account),
     'DELETE /orders/5': init => (++attempts === 1 ? {status: 403} : {status: 200, body: {orderId: 5, userId: 1, stockId: 1, type: 'SELL', status: 'CANCELED', quantity: 2, filledQuantity: 1, price: 9, createdAt: null}}),
   });
   const api = createVstockApi(createApiClient({fetcher}));
-  const order = await api.cancelOrder(5);
+  const order = await api.cancelOrder(5, account);
   assert.equal(attempts, 2);
   assert.equal(order.status, 'CANCELED');
   assert.equal(order.side, 'sell');
+});
+
+test('다른 탭이 계정을 바꿔 403이 오면 갱신된 회원으로 주문을 다시 보내지 않는다', async () => {
+  let cookieOwner = account;
+  const {fetcher, calls} = fakeServer({
+    'GET /auth/csrf': () => csrf(`t${cookieOwner.userId}`, cookieOwner),
+    'POST /orders': init => ({status: init.headers['X-CSRF-TOKEN'] === `t${cookieOwner.userId}` ? 201 : 403, body: placedOrder}),
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  const session = await api.fetchSession(account);
+  cookieOwner = otherAccount;
+
+  await assert.rejects(api.createOrder(intent, session), {code: 'USER_MISMATCH'});
+  assert.deepEqual(calls.map(({method, path}) => `${method} ${path}`), ['GET /auth/csrf', 'POST /orders', 'GET /auth/csrf']);
+  await assert.rejects(api.fetchSession(account), {code: 'USER_MISMATCH'});
+});
+
+test('다른 탭의 로그인·로그아웃 신호가 먼저 오거나 이벤트가 늦어도 기존 세션을 사용할 수 없다', async () => {
+  const tab = new EventTarget();
+  const otherTab = new EventTarget();
+  const values = new Map();
+  const localStorage = {setItem: (key, value) => values.set(key, value), getItem: key => values.get(key) ?? null};
+  tab.localStorage = otherTab.localStorage = localStorage;
+  const current = createSessionSync(tab), other = createSessionSync(otherTab);
+  const session = {...account, revision: current.announce()};
+  const isCurrentSession = saved => saved.revision === current.revision();
+  const {fetcher, calls} = fakeServer({'GET /auth/csrf': () => csrf('t1', account)});
+  const api = createVstockApi(createApiClient({fetcher, isCurrentSession}));
+  let signedOut = false;
+  const unsubscribe = current.subscribe(() => { signedOut = !isCurrentSession(session); });
+
+  await api.fetchSession(session);
+  const revision = other.announce();
+  await assert.rejects(api.createOrder(intent, session), {code: 'USER_MISMATCH'});
+  assert.equal(calls.length, 1);
+  assert.equal(signedOut, false);
+  const event = new Event('storage');
+  event.key = [...values.keys()][0];
+  event.newValue = revision;
+  tab.dispatchEvent(event);
+  assert.equal(signedOut, true);
+  unsubscribe();
+});
+
+test('회원 불일치 409는 잔고 부족으로 표시하지 않는다', async () => {
+  const {fetcher} = fakeServer({
+    'GET /auth/csrf': () => csrf('t1', account),
+    'POST /orders': () => ({status: 409, body: {code: 'USER_MISMATCH'}}),
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  await assert.rejects(api.createOrder(intent, account), {code: 'USER_MISMATCH', message: '로그인 세션이 바뀌었어요. 다시 로그인해 주세요.'});
+});
+
+test('구버전에서 회원 헤더 없이 주문하고 403이면 회원 확인 없이 재전송하지 않는다', async () => {
+  let attempts = 0;
+  const {fetcher, calls} = fakeServer({
+    'GET /auth/csrf': () => csrf('legacy'),
+    'POST /orders': () => ++attempts === 1 ? {status: 201, body: placedOrder} : {status: 403},
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  const session = await api.fetchSession({email: account.email});
+  assert.deepEqual(session, {email: account.email});
+  assert.equal((await api.createOrder(intent, session)).id, 7);
+  assert.equal(calls.at(-1).headers['X-Expected-User-Id'], undefined);
+  await assert.rejects(api.createOrder({...intent, key: 'intent-2'}, session), {code: 'USER_MISMATCH'});
+  assert.equal(attempts, 2);
+});
+
+test('서버 저장 뒤 응답 본문이 끊기면 다시 열어도 같은 주문과 키로 결과를 확인한다', async () => {
+  const saved = new Map();
+  const storage = {getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key)};
+  const orders = new Map();
+  const calls = [];
+  const fetcher = async (_path, {method, headers, body}) => {
+    if (method === 'GET') return Response.json(csrf('t1', account).body);
+    const key = headers['Idempotency-Key'];
+    calls.push({key, body});
+    if (orders.has(key)) return Response.json(orders.get(key), {status: 201});
+    orders.set(key, placedOrder);
+    return {status: 201, ok: true, text: async () => { throw new Error('응답 연결 끊김'); }};
+  };
+  const placedIntent = {...intent, key: randomId()};
+  savePendingOrder(storage, account, placedIntent);
+  const api = createVstockApi(createApiClient({fetcher}));
+  await assert.rejects(api.createOrder(placedIntent, account), {code: 'ORDER_RESULT_UNKNOWN', message: '처리 결과 확인 중'});
+  assert.equal(loadPendingOrder(storage, otherAccount), null);
+
+  const restoredApi = createVstockApi(createApiClient({fetcher}));
+  const result = await restoredApi.createOrder(loadPendingOrder(storage, account), account);
+  assert.equal(result.id, 7);
+  assert.equal(orders.size, 1);
+  assert.deepEqual(calls, [calls[0], calls[0]]);
+  assert.equal(calls[1].key, placedIntent.key);
+  savePendingOrder(storage, account, null);
+  assert.equal(loadPendingOrder(storage, account), null);
+});
+
+test('같은 회원의 주문 POST가 403 후 재시도할 때도 멱등 키와 예상 회원을 유지한다', async () => {
+  let token = 0, attempts = 0;
+  const {fetcher, calls} = fakeServer({
+    'GET /auth/csrf': () => csrf(`t${++token}`, account),
+    'POST /orders': () => ++attempts === 1 ? {status: 403} : {status: 201, body: placedOrder},
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  await api.createOrder(intent, account);
+  assert.deepEqual(calls.filter(call => call.method === 'POST').map(({headers}) => [
+    headers['X-CSRF-TOKEN'], headers['Idempotency-Key'], headers['X-Expected-User-Id'],
+  ]), [['t1', intent.key, '1'], ['t2', intent.key, '1']]);
 });
 
 test('주문 409와 로그인 401은 사용자 문구로 바꾼다', async () => {
@@ -55,7 +174,7 @@ test('주문 409와 로그인 401은 사용자 문구로 바꾼다', async () =>
   });
   const api = createVstockApi(createApiClient({fetcher}));
   await assert.rejects(api.login('a@b.c', 'x'), {status: 401, message: '이메일 또는 비밀번호가 맞지 않아요.'});
-  await assert.rejects(api.createOrder({stockId: 1, side: 'buy', quantity: 1, price: 1}), {status: 409, message: '주문 가능한 잔고가 부족해요.'});
+  await assert.rejects(api.createOrder(intent, {email: account.email}), {status: 409, message: '주문 가능한 잔고가 부족해요.'});
 });
 
 test('종목 목록은 404가 나올 때까지 차례로 조회한다', async () => {

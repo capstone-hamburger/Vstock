@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {createApiClient} from './api/client.mjs';
+import {createApiClient, sessionChanged} from './api/client.mjs';
 import {createVstockApi} from './api/vstock.mjs';
 import {createMarketStream} from './api/stream.mjs';
 import {pendingApis} from './api/pending-apis.mjs';
@@ -11,9 +11,12 @@ import Portfolio from './pages/Portfolio.jsx';
 import Competitions from './pages/Competitions.jsx';
 import News from './pages/News.jsx';
 import {fmt, money, kst} from './lib/format.mjs';
-import {loadOrders, saveOrders, upsertOrder} from './lib/orders.mjs';
+import {loadOrders, loadPendingOrder, orderOwner, saveOrders, savePendingOrder, upsertOrder} from './lib/orders.mjs';
+import {createSessionSync, randomId} from './lib/session.mjs';
 
-const api = createVstockApi(createApiClient());
+const sessionSync = createSessionSync(window);
+const isCurrentSession = session => session.revision === sessionSync.revision();
+const api = createVstockApi(createApiClient({isCurrentSession}));
 const sessionStore = (() => { try { return window.sessionStorage; } catch { return null; } })();
 const SESSION_KEY = 'vstock-session';
 const pages = {exchange: '거래소', portfolio: '내 자산', competitions: '투자 대회', news: '시장 뉴스'};
@@ -24,10 +27,11 @@ const descriptions = {
   news: '가격 너머의 이야기를 읽고, 다음 주문을 생각해 보세요.',
 };
 
-// 서버에 로그인 상태 확인 API(GET /auth/me)가 없어, 로그인에 성공한 이메일을 탭 저장소에 둔다.
-// 세션이 서버에서 만료됐으면 다음 인증 요청이 401을 받아 로그인 화면으로 돌아간다.
 function readSession() {
-  try { const saved = JSON.parse(sessionStore?.getItem(SESSION_KEY)); return saved?.email ? saved : null; } catch { return null; }
+  try {
+    const saved = JSON.parse(sessionStore?.getItem(SESSION_KEY));
+    return typeof saved?.email === 'string' && saved.email ? {...saved, revision: saved.revision ?? null} : null;
+  } catch { return null; }
 }
 
 function Heading({page, onGuide}) {
@@ -43,7 +47,9 @@ function useClock() {
 function Market({session, onSessionLost, onLogout}) {
   const [page, setPage] = useState(() => pages[location.hash.slice(1)] ? location.hash.slice(1) : 'exchange');
   const [stockId, setStockId] = useState(null), [period, setPeriod] = useState('1m');
-  const [orders, setOrders] = useState(() => loadOrders(sessionStore, session.email));
+  const [orders, setOrders] = useState(() => loadOrders(sessionStore, session));
+  const [pendingOrder, setPendingOrder] = useState(() => loadPendingOrder(sessionStore, session));
+  const running = useRef(false);
   const [modal, setModal] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [toasts, setToasts] = useState([]);
   const [streamReady, setStreamReady] = useState(false);
   const toastId = useRef(0);
@@ -54,7 +60,6 @@ function Market({session, onSessionLost, onLogout}) {
   const {stocks, error: stocksError} = useStocks(api, stream, true);
   useEffect(() => { if (stocks?.length && !stocks.some(s => s.id === stockId)) setStockId(stocks[0].id); }, [stocks, stockId]);
   const chart = useCandles(api, stream, stockId, period);
-  useEffect(() => saveOrders(sessionStore, session.email, orders), [orders, session.email]);
 
   useEffect(() => { function onHash() { if (pages[location.hash.slice(1)]) setPage(location.hash.slice(1)); } addEventListener('hashchange', onHash); return () => removeEventListener('hashchange', onHash); }, []);
   useEffect(() => { window.scrollTo(0, 0); document.getElementById('view')?.focus({preventScroll: true}); }, [page]);
@@ -68,22 +73,44 @@ function Market({session, onSessionLost, onLogout}) {
   function select(id) { setStockId(id); navigate('exchange'); }
   function close() { if (!busy) { setModal(null); setError(''); } }
 
-  async function run(action, success) {
-    if (busy) return;
+  function rememberIntent(intent) {
+    savePendingOrder(sessionStore, session, intent);
+    setPendingOrder(intent);
+  }
+
+  async function run(action, success, intent) {
+    if (running.current || busy) return;
+    running.current = true;
+    if (intent) rememberIntent(intent);
     setBusy(true); setError('');
     try {
       const order = await action();
-      setOrders(current => upsertOrder(current, order));
+      if (!isCurrentSession(session)) return;
+      const updated = upsertOrder(orders, order);
+      saveOrders(sessionStore, session, updated);
+      setOrders(updated);
+      if (intent) rememberIntent(null);
       setModal(null); notify(success(order));
     } catch (failure) {
-      if (failure.status === 401) { onSessionLost('세션이 만료됐어요. 다시 로그인해 주세요.'); return; }
+      if (!isCurrentSession(session)) return;
+      if (intent && failure.code === 'ORDER_RESULT_UNKNOWN') return;
+      const sessionLost = failure.status === 401 || failure.code === 'USER_MISMATCH';
+      const retryBlocked = sessionLost || [0, 403, 429].includes(failure.status);
+      if (intent && !(pendingOrder && retryBlocked)) rememberIntent(null);
+      if (sessionLost) {
+        onSessionLost(failure.status === 401 ? '세션이 만료됐어요. 다시 로그인해 주세요.' : failure.message);
+        return;
+      }
       setError(failure.message); notify(failure.message, 'error');
-    } finally { setBusy(false); }
+    } finally { running.current = false; setBusy(false); }
   }
   const stockName = id => stocks?.find(s => s.id === id)?.name || `종목 ${id}`;
-  const submitOrder = order => run(() => api.createOrder(order),
-    created => `${stockName(created.stockId)} ${created.side === 'buy' ? '매수' : '매도'} ${fmt(created.quantity)}주 주문을 접수했어요. (#${created.id})`);
-  const cancelOrder = order => run(() => api.cancelOrder(order.id), () => `주문 #${order.id}을 취소했어요.`);
+  function submitOrder(order) {
+    const intent = pendingOrder ?? {order, key: randomId()};
+    return run(() => api.createOrder(intent, session),
+      created => `${stockName(created.stockId)} ${created.side === 'buy' ? '매수' : '매도'} ${fmt(created.quantity)}주 주문을 접수했어요. (#${created.id})`, intent);
+  }
+  const cancelOrder = order => run(() => api.cancelOrder(order.id, session), () => `주문 #${order.id}을 취소했어요.`);
 
   const stock = stocks?.find(s => s.id === stockId);
   const content = stocksError ? <section className="panel"><Empty title="시장 데이터를 불러오지 못했어요.">{stocksError}</Empty></section>
@@ -92,7 +119,7 @@ function Market({session, onSessionLost, onLogout}) {
     : <>
       {page === 'exchange' && stock && <Exchange stocks={stocks} stockId={stockId} onSelect={select} chart={chart} period={period} setPeriod={setPeriod} book={null}
         orders={orders} onOrder={order => setModal({type: 'order', order})} onCancel={order => setModal({type: 'cancel', order})}
-        onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} streamReady={streamReady}/>}
+        onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady}/>}
       {page === 'portfolio' && <Portfolio stocks={stocks} orders={orders} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
       {page === 'competitions' && <Competitions/>}
       {page === 'news' && <News onExchange={() => navigate('exchange')}/>}
@@ -116,15 +143,32 @@ function Market({session, onSessionLost, onLogout}) {
         </header>
         <main id="view" className={`page-frame page-${page}`} tabIndex="-1">
           <Heading page={page} onGuide={() => setModal({type: 'guide'})}/>
+          {pendingOrder && <div className="connection-error">
+            <span role="status">처리 결과 확인 중</span>
+            <button className="button secondary small" disabled={busy} onClick={() => setModal({type: 'order', order: pendingOrder.order})}>주문 결과 확인</button>
+          </div>}
           {content}
         </main>
         <footer className="market-footer"><span><i className="live-dot"/> 가상 기업과 가상 자금으로 거래하는 모의투자</span><button onClick={() => setModal({type: 'guide'})}>이용 안내 ↗</button><span className="footer-right">팀 hamburger · CAPSTONE DESIGN</span></footer>
       </div>
     </div>
     <div className="toast-stack" aria-live="polite">{toasts.map(toast => <div className={`toast ${toast.kind}`} key={toast.id}><Icon name={toast.kind === 'success' ? 'check' : 'spark'} size={18}/><span>{toast.message}</span></div>)}</div>
-    {modal && <Modal title={{order: '주문 확인', cancel: '주문 취소', company: '기업 소개', guide: '나의 첫 투자 가이드', logout: '로그아웃'}[modal.type]} onClose={close} busy={busy}>
+    {modal && <Modal title={{order: pendingOrder ? '처리 결과 확인 중' : '주문 확인', cancel: '주문 취소', company: '기업 소개', guide: '나의 첫 투자 가이드', logout: '로그아웃'}[modal.type]} onClose={close} busy={busy}>
       {error && <div className="modal-body"><div className="form-error" role="alert">{error}</div></div>}
-      {modal.type === 'order' && <><div className="modal-body"><Emblem stock={modalStock}/><p className="modal-lead"><b>{fmt(modal.order.quantity)}주</b>를 {money(modal.order.price)}에 {modal.order.side === 'buy' ? '매수' : '매도'}할까요?</p><div className="modal-summary"><span>종목<b>{modalStock?.name}</b></span><span>주문 방식<b>지정가</b></span><span>주문 유효기간<b>취소할 때까지 유지</b></span><span>예상 금액<b>{money(modal.order.quantity * modal.order.price)}</b></span></div><p className="muted">가상 자금으로 진행하는 모의 거래예요.</p></div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className={`button primary ${modal.order.side}`} disabled={busy} onClick={() => submitOrder(modal.order)}>{busy ? '주문 중…' : `${modal.order.side === 'buy' ? '매수' : '매도'} 주문하기`}</button></div></>}
+      {modal.type === 'order' && <>
+        <div className="modal-body">
+          <Emblem stock={modalStock}/>
+          <p className="modal-lead"><b>{fmt(modal.order.quantity)}주</b>를 {money(modal.order.price)}에 {modal.order.side === 'buy' ? '매수' : '매도'}{pendingOrder ? ' 주문' : '할까요?'}</p>
+          <div className="modal-summary"><span>종목<b>{stockName(modal.order.stockId)}</b></span><span>주문 방식<b>지정가</b></span><span>주문 유효기간<b>취소할 때까지 유지</b></span><span>예상 금액<b>{money(modal.order.quantity * modal.order.price)}</b></span></div>
+          <p className="muted">가상 자금으로 진행하는 모의 거래예요.</p>
+        </div>
+        <div className="modal-actions">
+          <button className="button secondary" onClick={close} disabled={busy}>돌아가기</button>
+          <button className={`button primary ${modal.order.side}`} disabled={busy} onClick={() => submitOrder(modal.order)}>
+            {busy ? '처리 결과 확인 중…' : pendingOrder ? '주문 결과 다시 확인' : `${modal.order.side === 'buy' ? '매수' : '매도'} 주문하기`}
+          </button>
+        </div>
+      </>}
       {modal.type === 'cancel' && <><div className="modal-body"><p className="modal-lead">남은 {fmt(modal.order.remaining)}주 주문을 취소할까요?</p><p className="muted">이미 체결된 거래는 유지되고, 남은 주문만 취소돼요.</p></div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy} onClick={() => cancelOrder(modal.order)}>{busy ? '취소 중…' : '주문 취소하기'}</button></div></>}
       {modal.type === 'company' && <><div className="modal-body"><span className="pill">교육용 가상 기업</span><h3 className="modal-lead">{modal.stock.name} 기업 소개</h3><PendingFeature title="기업 소개 준비 중" apis={[pendingApis.company]}/></div><div className="modal-actions"><button className="button primary" onClick={close}>확인했어요</button></div></>}
       {modal.type === 'logout' && <><div className="modal-body"><p>현재 계정에서 로그아웃할까요? 미체결 주문은 시장에 유지돼요.</p></div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy} onClick={async () => { setBusy(true); try { await onLogout(); } finally { setBusy(false); } }}>로그아웃</button></div></>}
@@ -134,22 +178,57 @@ function Market({session, onSessionLost, onLogout}) {
 }
 
 export default function App() {
-  const [session, setSession] = useState(readSession), [loginError, setLoginError] = useState('');
+  const [session, setSession] = useState(null), [loginError, setLoginError] = useState('');
+  const [restoring, setRestoring] = useState(() => Boolean(readSession()));
+  const activeSession = useRef(null);
   const endSession = useCallback((message = '') => {
+    api.clearCsrf();
     try { sessionStore?.removeItem(SESSION_KEY); } catch { /* 무시 */ }
-    setSession(null); setLoginError(message);
+    activeSession.current = null;
+    setRestoring(false); setSession(null); setLoginError(message);
   }, []);
+  const startSession = useCallback(next => {
+    if (!isCurrentSession(next)) throw sessionChanged();
+    try { sessionStore?.setItem(SESSION_KEY, JSON.stringify(next)); } catch { /* 무시 */ }
+    activeSession.current = next;
+    setRestoring(false); setLoginError(''); setSession(next);
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    const unsubscribe = sessionSync.subscribe(() => {
+      if (activeSession.current && !isCurrentSession(activeSession.current)) endSession(sessionChanged().message);
+    });
+    const saved = readSession();
+    async function restore() {
+      try {
+        if (!isCurrentSession(saved)) throw sessionChanged();
+        const identity = await api.fetchSession(saved);
+        if (mounted) startSession({...identity, revision: saved.revision});
+      } catch (error) {
+        if (mounted) endSession(error.message);
+      }
+    }
+    if (saved) restore();
+    return () => { mounted = false; unsubscribe(); };
+  }, [endSession, startSession]);
+
   async function login(email, password) {
     await api.login(email, password);
-    await api.fetchCsrf(); // 로그인 후 바뀐 세션의 토큰
-    const next = {email};
-    try { sessionStore?.setItem(SESSION_KEY, JSON.stringify(next)); } catch { /* 무시 */ }
-    setLoginError(''); setSession(next);
+    const revision = sessionSync.announce();
+    const identity = await api.fetchSession({email});
+    startSession({...identity, revision});
   }
   async function logout() {
-    try { await api.logout(); } catch { /* 이미 끊긴 세션이어도 화면은 로그아웃한다 */ }
-    endSession();
+    try {
+      await api.logout(session);
+      if (isCurrentSession(session)) sessionSync.announce();
+    } catch { /* 이미 끊긴 세션이어도 화면은 로그아웃한다 */ }
+    if (activeSession.current === session) endSession();
   }
+  if (restoring) return <div className="loading-screen" role="status">로그인 상태를 확인하고 있어요.</div>;
   if (!session) return <Login onLogin={login} error={loginError} setError={setLoginError}/>;
-  return <Market key={session.email} session={session} onSessionLost={endSession} onLogout={logout}/>;
+  return <Market key={orderOwner(session)} session={session} onSessionLost={message => {
+    if (activeSession.current === session) endSession(message);
+  }} onLogout={logout}/>;
 }

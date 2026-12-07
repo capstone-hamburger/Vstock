@@ -2,14 +2,20 @@
 //
 // 흐름: GET /auth/csrf → {token, headerName} 을 받아 GET 이외 요청 헤더에 싣는다.
 // 로그인·로그아웃하면 서버가 세션과 토큰을 바꾸므로 그 뒤에는 토큰을 다시 받아야 한다(clearCsrf).
-// 토큰이 만료돼 403이 오면 한 번만 다시 받아 재시도한다.
+// 403의 CSRF 재시도는 주문을 요청한 회원과 갱신된 세션이 같을 때만 허용한다.
 
 export class ApiError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
+
+const EXPECTED_USER_HEADER = 'X-Expected-User-Id';
+const IDEMPOTENCY_HEADER = 'Idempotency-Key';
+export const sessionChanged = () => new ApiError('로그인 세션이 바뀌었어요. 다시 로그인해 주세요.', 409, 'USER_MISMATCH');
+export const orderResultUnknown = () => new ApiError('처리 결과 확인 중', 0, 'ORDER_RESULT_UNKNOWN');
 
 const statusMessages = {
   400: '요청 값을 확인해 주세요.',
@@ -20,26 +26,31 @@ const statusMessages = {
   415: '요청 형식이 올바르지 않아요.',
 };
 
-export function createApiClient({fetcher = (...args) => fetch(...args), timeoutMs = 15000} = {}) {
+export function createApiClient({fetcher = (...args) => fetch(...args), timeoutMs = 15000, isCurrentSession = () => true} = {}) {
   let csrf = null;
 
   async function fetchCsrf() {
-    csrf = await request('/auth/csrf', {retryCsrf: false});
-    if (!csrf || typeof csrf.token !== 'string' || typeof csrf.headerName !== 'string') {
-      csrf = null;
+    const token = await request('/auth/csrf', {retryCsrf: false});
+    if (!token || typeof token.token !== 'string' || typeof token.headerName !== 'string') {
       throw new ApiError('보안 토큰을 받지 못했어요. 잠시 후 다시 시도해 주세요.');
     }
-    return csrf;
+    csrf = token;
+    return token;
   }
 
-  async function request(path, {method = 'GET', json, form, retryCsrf = true} = {}) {
+  async function request(path, options = {}) {
+    const {method = 'GET', json, form, retryCsrf = true, session, idempotencyKey} = options;
     const mutating = method !== 'GET';
-    if (mutating && !csrf) await fetchCsrf();
+    if (session && !isCurrentSession(session)) throw sessionChanged();
+    const token = mutating ? csrf ?? await fetchCsrf() : null;
+    if (session && (!isCurrentSession(session) || token?.userId !== session.userId)) throw sessionChanged();
     const headers = {Accept: 'application/json'};
     let body;
     if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
     if (form !== undefined) { headers['Content-Type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(form).toString(); }
-    if (mutating) headers[csrf.headerName] = csrf.token;
+    if (token) headers[token.headerName] = token.token;
+    if (session?.userId != null) headers[EXPECTED_USER_HEADER] = String(session.userId);
+    if (idempotencyKey) headers[IDEMPOTENCY_HEADER] = idempotencyKey;
 
     let response;
     try {
@@ -48,15 +59,23 @@ export function createApiClient({fetcher = (...args) => fetch(...args), timeoutM
         signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
       });
     } catch {
+      if (idempotencyKey) throw orderResultUnknown();
       throw new ApiError('서버와 연결하지 못했어요. 연결을 확인하고 다시 시도해 주세요.');
     }
 
     if (response.status === 403 && mutating && retryCsrf) {
+      // 회원을 알 수 없는 구버전 토큰으로 다른 세션에서 요청을 재전송하지 않는다.
+      if (session && token.userId === undefined) throw sessionChanged();
       await fetchCsrf();
-      return request(path, {method, json, form, retryCsrf: false});
+      return request(path, {...options, retryCsrf: false});
     }
 
-    const raw = await response.text();
+    let raw;
+    try { raw = await response.text(); }
+    catch (error) {
+      if (idempotencyKey && (response.ok || response.status >= 500)) throw orderResultUnknown();
+      if (!idempotencyKey) throw error;
+    }
     let data = null;
     if (raw) {
       try { data = JSON.parse(raw); } catch { data = null; }
@@ -65,7 +84,7 @@ export function createApiClient({fetcher = (...args) => fetch(...args), timeoutM
       // ResponseStatusException은 기본 설정에서 message를 비워 보낸다. 상태 코드별 문구로 보완한다.
       const message = (data && typeof data.message === 'string' && data.message) || statusMessages[response.status]
         || `요청을 처리하지 못했어요. (${response.status})`;
-      throw new ApiError(message, response.status);
+      throw new ApiError(message, response.status, data?.code);
     }
     return data;
   }

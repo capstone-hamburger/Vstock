@@ -21,13 +21,33 @@ export function upsertOrder(orders, order) {
   return [order, ...orders.filter(o => o.id !== order.id)].sort((a, b) => b.id - a.id);
 }
 
-const key = email => `vstock-orders:${email}`;
-export function loadOrders(storage, email) {
+export const orderOwner = session => session.userId ?? session.email;
+const key = owner => `vstock-orders:${owner}`;
+
+export function loadOrders(storage, session) {
   try {
-    const saved = JSON.parse(storage?.getItem(key(email)));
-    return Array.isArray(saved) ? saved.filter(o => o && Number.isSafeInteger(o.id)) : [];
+    const saved = JSON.parse(storage?.getItem(key(orderOwner(session))) ?? storage?.getItem(key(session.email)));
+    return Array.isArray(saved) ? saved.filter(o => o && Number.isSafeInteger(o.id)
+      && (session.userId === undefined || o.userId === session.userId)) : [];
   } catch { return []; }
 }
-export function saveOrders(storage, email, orders) {
-  try { storage?.setItem(key(email), JSON.stringify(orders.slice(0, 100))); } catch { /* 저장소를 못 쓰면 메모리에만 둔다 */ }
+
+export function saveOrders(storage, session, orders) {
+  try { storage?.setItem(key(orderOwner(session)), JSON.stringify(orders.slice(0, 100))); } catch { /* 저장소를 못 쓰면 메모리에만 둔다 */ }
+}
+
+const pendingKey = session => `vstock-pending-order:${orderOwner(session)}`;
+
+export function loadPendingOrder(storage, session) {
+  try {
+    const intent = JSON.parse(storage?.getItem(pendingKey(session)));
+    return intent?.key && intent.order && validOrder(intent.order) ? intent : null;
+  } catch { return null; }
+}
+
+export function savePendingOrder(storage, session, intent) {
+  try {
+    if (intent) storage?.setItem(pendingKey(session), JSON.stringify(intent));
+    else storage?.removeItem(pendingKey(session));
+  } catch { /* 저장소를 못 쓰면 메모리에만 둔다 */ }
 }

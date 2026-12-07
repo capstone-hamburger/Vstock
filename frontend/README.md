@@ -65,23 +65,24 @@ src/
 
 | 기능 | 요청 | 비고 |
 | --- | --- | --- |
-| CSRF 토큰 | `GET /auth/csrf` → `{token, headerName}` | GET 이외 요청 헤더에 싣는다. 로그인·로그아웃 뒤 다시 받는다. 403이면 한 번 다시 받아 재시도 |
+| CSRF 토큰·회원 | `GET /auth/csrf` → `{token, headerName, userId, email}` | 주문 요청의 403은 토큰 갱신 후 같은 회원이 확인되면 한 번 재시도 |
 | 로그인 | `POST /auth/login` (`email`, `password`, URL 인코딩 폼) | 성공 204, 실패 401. 세션 쿠키(JSESSIONID) |
 | 로그아웃 | `POST /auth/logout` | 204 |
 | 종목 | `GET /stocks/{stockId}` → `{stockId, name, sector, currentPrice}` | 종목 식별자는 숫자 `stockId` |
 | 차트 | `GET /stocks/{stockId}/candles?interval=&limit=` | 간격 `1m, 10m, 1h, 1d, 1M`. 화면은 120개 요청(서버 기본 300, 최대 1000) |
-| 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 201 + 주문. 잔고·보유 부족 409 |
+| 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | `Idempotency-Key`로 같은 주문의 결과를 재조회. 201 + 주문. 잔고·보유 부족 409 |
 | 주문 취소 | `DELETE /orders/{orderId}` | 200 + 주문. 이미 체결·취소면 409 |
 | 현재가 | `SUB /topic/stocks/{stockId}/price` | `{stockId, price, quantity, executedAt}` |
 | 봉 | `SUB /topic/stocks/{stockId}/candles/{interval}` | 같은 `time`의 봉을 교체. REST 응답 `seq` 이하 메시지는 버린다 |
 
 주문 상태는 `PENDING`(미체결·부분 체결) · `COMPLETE`(체결 완료) · `CANCELED`(취소)로 표시한다. 전일 종가와 당일 고가·저가·거래량은 일봉(`interval=1d&limit=2`)에서 KST 기준으로 계산하고, 현재가 메시지로 갱신한다. 소켓이 다시 연결되면 종목과 차트를 REST로 다시 받는다.
 
+로그인과 새로고침 시 서버에서 확인한 회원 ID로 탭의 주문 내역을 구분한다. 다른 탭에서 로그인하거나 로그아웃하면 기존 화면을 로그인 화면으로 돌린다. 주문과 취소 요청에는 `X-Expected-User-Id`를 보내며, 서버가 `409 USER_MISMATCH`를 반환하면 다시 로그인해야 한다. 구버전 서버가 회원 필드를 생략하면 로그인 이메일을 사용하며, 주문 요청이 403으로 거절되면 재로그인한다.
+
 ## 아직 없는 API (화면에 준비 상태로 표시)
 
 | 요청 | 쓰는 곳 |
 | --- | --- |
-| `GET /auth/me` | 새로고침 후 로그인 상태 확인. 지금은 로그인한 이메일을 탭 저장소에 두고, 세션이 끊겼으면 다음 인증 요청의 401로 로그인 화면에 돌아간다 |
 | `POST /auth/signup` | 회원가입 탭 |
 | `GET /stocks` | 종목 목록. 지금은 `/stocks/1`부터 404가 나올 때까지 조회한다 |
 | `GET /users/me/account`, `GET /users/me/stocks` | 주문 가능 금액·예약금·보유 종목·평가손익 (내 자산, 주문 패널) |

@@ -1,5 +1,5 @@
 // Vstock 백엔드 API 호출과 응답 변환. 화면 컴포넌트는 서버 응답 형태를 직접 다루지 않고 여기서 만든 값을 쓴다.
-import {ApiError} from './client.mjs';
+import {ApiError, orderResultUnknown, sessionChanged} from './client.mjs';
 
 // 서버가 제공하는 봉 간격(CandleInterval). 분(1m)과 달(1M)을 대소문자로 구분한다.
 export const CANDLE_INTERVALS = ['1m', '10m', '1h', '1d', '1M'];
@@ -74,8 +74,19 @@ export function createVstockApi(client) {
     }
   }
 
-  async function logout() {
-    try { await request('/auth/logout', {method: 'POST'}); }
+  async function fetchSession(expected) {
+    const {userId, email} = await client.fetchCsrf();
+    // 회원 필드가 없는 구버전은 로그인에 사용한 이메일을 유지한다.
+    if (userId === undefined && email === undefined && expected.userId === undefined) return {email: expected.email};
+    if (!Number.isSafeInteger(userId) || userId <= 0 || typeof email !== 'string' || !email) throw sessionChanged();
+    if (expected.userId !== undefined ? userId !== expected.userId : email.toLowerCase() !== expected.email.toLowerCase()) {
+      throw sessionChanged();
+    }
+    return {userId, email};
+  }
+
+  async function logout(session) {
+    try { await request('/auth/logout', {method: 'POST', session}); }
     finally { client.clearCsrf(); }
   }
 
@@ -106,25 +117,38 @@ export function createVstockApi(client) {
     return data;
   }
 
-  async function createOrder({stockId, side, quantity, price}) {
+  function ownedOrder(data, session) {
+    if (session.userId !== undefined && data.userId !== session.userId) throw sessionChanged();
+    return toOrder(data);
+  }
+
+  async function createOrder({order: {stockId, side, quantity, price}, key}, session) {
     try {
-      return toOrder(await request('/orders', {method: 'POST', json: {stockId, type: side === 'sell' ? 'SELL' : 'BUY', quantity, price}}));
+      const data = await request('/orders', {
+        method: 'POST', json: {stockId, type: side === 'sell' ? 'SELL' : 'BUY', quantity, price},
+        session, idempotencyKey: key,
+      });
+      if (!Number.isSafeInteger(data?.orderId)) throw orderResultUnknown();
+      return ownedOrder(data, session);
     } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      if (error.status >= 500) throw orderResultUnknown();
       if (error.status === 409) throw new ApiError(side === 'sell' ? '매도 가능한 주식 수량이 부족해요.' : '주문 가능한 잔고가 부족해요.', 409);
       if (error.status === 404) throw new ApiError('종목 또는 회원 정보를 찾지 못했어요.', 404);
       throw error;
     }
   }
 
-  async function cancelOrder(orderId) {
+  async function cancelOrder(orderId, session) {
     try {
-      return toOrder(await request(`/orders/${encodeURIComponent(orderId)}`, {method: 'DELETE'}));
+      return ownedOrder(await request(`/orders/${encodeURIComponent(orderId)}`, {method: 'DELETE', session}), session);
     } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
       if (error.status === 409) throw new ApiError('이미 체결됐거나 취소된 주문이에요.', 409);
       if (error.status === 404) throw new ApiError('주문을 찾지 못했어요.', 404);
       throw error;
     }
   }
 
-  return {login, logout, fetchCsrf: client.fetchCsrf, fetchStock, fetchStocks, fetchCandles, createOrder, cancelOrder};
+  return {login, logout, fetchSession, clearCsrf: client.clearCsrf, fetchStock, fetchStocks, fetchCandles, createOrder, cancelOrder};
 }
