@@ -2,6 +2,7 @@ package com.example.vstock.domain.order.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 
@@ -71,7 +72,7 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     @Autowired
     private FakeMatchingEngine engine;
 
-    @Autowired
+    @MockitoSpyBean
     private OrderCommandService commandService;
 
     @Autowired
@@ -328,7 +329,7 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     }
 
     @Test
-    void 엔진이_요청을_받지_못하고_끊기면_재연결_후_다시_보내_접수한다() {
+    void 전송_뒤_엔진이_받았는지_확인할_수_없으면_재전송하지_않는다() {
         long seller = createUser(0, 5, 9_000L);
         long buyer = createUser(100_000L, 0, 0);
         sell(seller, 5, 10_000L);
@@ -336,33 +337,40 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
 
         OrderResponse buy = buy(buyer, 5, 10_000L);
         assertThat(buy.getStatus()).isEqualTo(OrderStatus.PENDING);
-        assertThat(order(buy.getOrderId()).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.SUBMITTING);
-
-        await("복구 후 체결", () -> order(buy.getOrderId()).getStatus() == OrderStatus.COMPLETE, Duration.ofSeconds(10));
-        assertThat(trades()).hasSize(1);
-        assertThat(balance(buyer)).isEqualTo(50_000L);
-        assertThat(balance(seller)).isEqualTo(50_000L);
+        await("수동 확인 표시", () -> order(buy.getOrderId()).getEngineSyncStatus()
+                == EngineSyncStatus.RECONCILE_REQUIRED, Duration.ofSeconds(10));
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(trades()).isEmpty();
+        assertThat(balance(buyer)).isEqualTo(100_000L);
+        assertThat(balance(seller)).isZero();
     }
 
     @Test
-    void 엔진이_처리한_뒤_응답을_잃으면_자동으로_정산하지_않고_수동_확인_대상으로_예약을_유지한다() {
-        long seller = createUser(0, 5, 9_000L);
+    void 체결_응답_유실_뒤_엔진이_재시작해도_상대_주문의_체결분을_재적재하지_않는다() {
+        long seller = createUser(0, 10, 90L);
         long buyer = createUser(100_000L, 0, 0);
-        long sellId = sell(seller, 5, 10_000L).getOrderId();
+        long nextBuyer = createUser(100_000L, 0, 0);
+        long sellId = sell(seller, 10, 100L).getOrderId();
         engine.loseNextResponses(1);
 
-        long buyId = buy(buyer, 5, 10_000L).getOrderId();
-        awaitReady();
+        long buyId = buy(buyer, 4, 100L).getOrderId();
+        assertThat(engine.restingQuantity(sellId)).isEqualTo(6);
+        int messagesBeforeRestart = engine.receivedMessages().size();
+        engine.restart();
+        await("엔진 재연결", () -> engine.receivedMessages().stream().skip(messagesBeforeRestart)
+                .anyMatch(message -> message.contains("GET_CURRENT_PRICE")), Duration.ofSeconds(5));
+        await("수동 확인 표시", () -> order(buyId).getEngineSyncStatus()
+                == EngineSyncStatus.RECONCILE_REQUIRED, Duration.ofSeconds(5));
 
-        Order lost = order(buyId);
-        assertThat(lost.getStatus()).isEqualTo(OrderStatus.PENDING);
-        assertThat(lost.getEngineSyncStatus()).isEqualTo(EngineSyncStatus.RECONCILE_REQUIRED);
-        // 엔진에서는 체결됐지만 체결 내역을 다시 받을 API가 없어 DB에는 반영되지 않는다(남은 문제).
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.PENDING);
         assertThat(engine.restingQuantity(sellId)).isZero();
+        assertThat(engine.receivedMessages()).filteredOn(message -> message.contains("\"orderId\":" + sellId + ","))
+                .hasSize(1);
         assertThat(order(sellId).getFilledQuantity()).isZero();
         assertThat(trades()).isEmpty();
-        // 예약은 유지되고, 확인 전에는 취소할 수 없다.
-        assertThatThrownBy(() -> buy(buyer, 6, 10_000L)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> buy(nextBuyer, 10, 100L)).isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThatThrownBy(() -> orderService.deleteOrder(buyer, buyId)).isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
@@ -380,7 +388,7 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     }
 
     @Test
-    void 취소_응답을_잃으면_재연결_후_취소를_다시_보내_확정한다() {
+    void 취소_응답을_잃으면_잔량을_검증할_수_있을_때까지_예약을_유지한다() {
         long user = createUser(100_000L, 0, 0);
         long buyId = buy(user, 2, 10_000L).getOrderId();
         engine.loseNextResponses(1);
@@ -388,10 +396,12 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
         OrderResponse pending = orderService.deleteOrder(user, buyId);
         assertThat(pending.getStatus()).isEqualTo(OrderStatus.PENDING);
 
-        await("취소 확정", () -> order(buyId).getStatus() == OrderStatus.CANCELED, Duration.ofSeconds(10));
-        assertThat(order(buyId).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.SYNCED);
+        await("수동 확인 표시", () -> order(buyId).getEngineSyncStatus()
+                == EngineSyncStatus.RECONCILE_REQUIRED, Duration.ofSeconds(10));
+        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
         assertThat(engine.receivedMessages()).filteredOn(m -> m.contains("CANCEL_ORDER") && m.contains(":" + buyId + ","))
-                .hasSizeGreaterThanOrEqualTo(2);
+                .hasSize(1);
     }
 
     @Test
@@ -417,15 +427,144 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     }
 
     @Test
-    void 엔진이_재시작돼_주문을_잃은_뒤의_취소는_취소로_확정한다() {
+    void 백엔드가_취소_확정_전_중단됐으면_엔진이_비어_있어도_예약을_유지한다() {
         long user = createUser(100_000L, 0, 0);
         long buyId = buy(user, 2, 10_000L).getOrderId();
         transactions.executeWithoutResult(status -> em.find(Order.class, buyId).updateEngineSyncToCanceling());
         engine.restart();
+        await("수동 확인 표시", () -> order(buyId).getEngineSyncStatus()
+                == EngineSyncStatus.RECONCILE_REQUIRED, Duration.ofSeconds(10));
+
+        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(engine.restingQuantity(buyId)).isZero();
+    }
+
+    @Test
+    void 선행_체결의_정산이_실패하면_취소가_예약을_먼저_풀지_않는다() {
+        long buyer = createUser(1_000L, 0, 0);
+        long firstSeller = createUser(0, 6, 90L);
+        long secondSeller = createUser(0, 10, 90L);
+        long buyId = buy(buyer, 10, 100L).getOrderId();
+        doAnswer(invocation -> {
+            Long resultId = invocation.getArgument(0);
+            boolean firstSellerResponse = transactions.execute(status -> {
+                EngineResult row = em.find(EngineResult.class, resultId);
+                return row.getRequestType() == EngineRequestType.ORDER
+                        && em.find(Order.class, row.getOrderId()).getUser().getUserId().equals(firstSeller);
+            });
+            if (firstSellerResponse) {
+                throw new IllegalStateException("선행 체결만 계속 실패");
+            }
+            return invocation.callRealMethod();
+        }).when(settlementService).updateOrdersByEngineResult(org.mockito.ArgumentMatchers.any());
+
+        sell(firstSeller, 6, 100L);
+        assertThat(engine.restingQuantity(buyId)).isEqualTo(4);
+        OrderResponse pending = orderService.deleteOrder(buyer, buyId);
+        assertThat(engine.restingQuantity(buyId)).isZero();
+        assertThat(pending.getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(order(buyId).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.CANCELING);
+        sell(secondSeller, 10, 100L);
+        assertThatThrownBy(() -> buy(buyer, 10, 100L)).isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+
+        doCallRealMethod().when(settlementService).updateOrdersByEngineResult(org.mockito.ArgumentMatchers.any());
+        await("선행 정산과 후행 취소 완료", () -> order(buyId).getStatus() == OrderStatus.CANCELED,
+                Duration.ofSeconds(5));
+        assertThat(order(buyId).getFilledQuantity()).isEqualTo(6);
+        assertThat(balance(buyer)).isEqualTo(400L);
+        assertThat(holdingQuantity(buyer)).isEqualTo(6);
+        assertThat(trades()).hasSize(1);
+    }
+
+    @Test
+    void 취소_성공_수량이_DB_잔량과_다르면_예약을_유지한다() {
+        long buyer = createUser(1_000L, 0, 0);
+        long buyId = buy(buyer, 10, 100L).getOrderId();
+        commandService.updateOrderToCanceling(buyer, buyId);
+        String payload = """
+                {"event":"CANCEL_RESULT","orderId":%d,"stockId":%d,"success":true,
+                 "canceledQuantity":4,"failureReason":"NONE"}
+                """.formatted(buyId, STOCK_ID);
+        Long resultId = engineResultService.createEngineResult(STOCK_ID, buyId, EngineRequestType.CANCEL,
+                new EngineResponse("cancel-count-mismatch", null, payload));
+
+        assertThat(settlementService.updateOrdersByEngineResult(resultId)).isTrue();
+        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(order(buyId).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.RECONCILE_REQUIRED);
+        assertThatThrownBy(() -> buy(buyer, 1, 100L)).isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void 재연결이_전송_대기_주문을_가져간_뒤_최초_요청이_실행돼도_한_번만_접수한다() throws Exception {
+        long buyer = createUser(1_000L, 0, 0);
+        long seller = createUser(0, 10, 90L);
+        long buyId = commandService.createOrder(buyer,
+                new CreateOrderRequest(STOCK_ID, OrderType.BUY, 10, 100L), true).getOrderId();
+        CountDownLatch selected = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch originalReadOrder = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            selected.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("복구 전송 대기 시간 초과");
+            }
+            return invocation.callRealMethod();
+        }).when(commandService).updateOrderForDispatch(buyId, EngineSyncStatus.QUEUED);
+        doAnswer(invocation -> {
+            Order order = (Order) invocation.callRealMethod();
+            originalReadOrder.countDown();
+            return order;
+        }).when(commandService).findOrderById(buyId);
+
+        engine.restart();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            Future<?> original;
+            try {
+                assertThat(selected.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(gateway.isReady(STOCK_ID)).isFalse();
+                original = executor.submit(() -> engineService.submitOrder(buyId).join());
+                assertThat(originalReadOrder.await(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                release.countDown();
+            }
+            original.get(5, TimeUnit.SECONDS);
+        }
         awaitReady();
 
-        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.CANCELED);
-        assertThat(engine.restingQuantity(buyId)).isZero();
+        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(order(buyId).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.SYNCED);
+        assertThat(engine.restingQuantity(buyId)).isEqualTo(10);
+        assertThat(engine.receivedMessages()).filteredOn(message -> message.contains("\"orderId\":" + buyId + ","))
+                .hasSize(1);
+        assertThat(sell(seller, 10, 100L).getStatus()).isEqualTo(OrderStatus.COMPLETE);
+        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.COMPLETE);
+    }
+
+    @Test
+    void 같은_회원의_동시_재요청은_엔진에_한_번만_보낸다() throws Exception {
+        long buyer = createUser(1_000L, 0, 0);
+        long seller = createUser(0, 10, 90L);
+        sell(seller, 10, 100L);
+        CreateOrderRequest request = new CreateOrderRequest(STOCK_ID, OrderType.BUY, 10, 100L);
+        Callable<OrderResponse> placeOrder = () -> orderService.createIdempotentOrder(buyer, request, "test-order").response();
+
+        List<Object> responses = runTogether(placeOrder, placeOrder);
+
+        assertThat(responses).hasOnlyElementsOfType(OrderResponse.class);
+        List<OrderResponse> orders = responses.stream().map(OrderResponse.class::cast).toList();
+        long buyId = orders.getFirst().getOrderId();
+        assertThat(orders).allSatisfy(order -> {
+            assertThat(order.getOrderId()).isEqualTo(buyId);
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.COMPLETE);
+            assertThat(order.getFilledQuantity()).isEqualTo(10);
+        });
+        assertThat(engine.receivedMessages()).filteredOn(message -> message.contains("\"orderId\":" + buyId + ","))
+                .hasSize(1);
+        assertThat(trades()).hasSize(1);
+        assertThat(balance(buyer)).isZero();
     }
 
     @Test
@@ -458,7 +597,7 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
         Long botOrderId = transactions.execute(status -> {
             Order order = Order.ofBot(em.getReference(Bot.class, bot.getBotId()), em.getReference(Stock.class, STOCK_ID),
                     OrderType.SELL, 5, 10_000L);
-            order.updateEngineSyncToSubmitting();
+            order.updateEngineSyncToQueued();
             em.persist(order);
             return order.getOrderId();
         });

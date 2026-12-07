@@ -52,13 +52,15 @@ public class EngineGateway {
         return client != null && client.getState() == EngineClient.State.READY;
     }
 
-    public CompletableFuture<EngineResponse> send(EngineRequest request) {
+    /** 응답 처리기를 등록한 future를 사용해 수신 순서대로 정산을 등록한다. */
+    public boolean send(EngineRequest request, boolean recovery, CompletableFuture<EngineResponse> response) {
         EngineClient client = clients.get(request.stockId());
         if (client == null) {
-            return CompletableFuture.failedFuture(
+            response.completeExceptionally(
                     new EngineUnavailableException("엔진이 설정되지 않은 종목입니다. stockId=" + request.stockId()));
+            return false;
         }
-        return client.send(request);
+        return client.send(request, recovery, response);
     }
 
     public CompletableFuture<EngineResponse> sendForRecovery(EngineRequest request) {
@@ -130,6 +132,8 @@ public class EngineGateway {
             events.publishEvent(new EngineConnectedEvent(client.getStockId(), session));
             client.markReady();
             log.info("엔진 복구 완료, 주문 접수 시작 stockId={} session={}", client.getStockId(), session);
+        } catch (EngineRecoveryRequiredException e) {
+            log.error("종목의 엔진 주문 접수를 보류한다. stockId={}: {}", client.getStockId(), e.getMessage());
         } catch (RuntimeException e) {
             log.error("엔진 복구 실패, 연결을 끊고 다시 시도한다. stockId={}", client.getStockId(), e);
             client.disconnect(e);

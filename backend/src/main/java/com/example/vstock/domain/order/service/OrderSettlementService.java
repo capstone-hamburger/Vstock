@@ -79,6 +79,9 @@ public class OrderSettlementService {
         if (inbox.isProcessed()) {
             return false;
         }
+        if (engineResultRepository.findEarlierUnprocessedPresent(inbox.getStockId(), engineResultId)) {
+            throw new IllegalStateException("같은 종목의 선행 엔진 응답이 미처리 상태입니다.");
+        }
         EngineReply reply = codec.parseReply(inbox.getPayload())
                 .orElseThrow(() -> new EngineProtocolException("요청과 짝이 없는 메시지입니다."));
 
@@ -108,19 +111,19 @@ public class OrderSettlementService {
 
         if (!result.accepted()) {
             if (EngineOrderResult.DUPLICATE_ORDER_ID.equals(result.rejectionReason())) {
-                // 재연결 복구에서 다시 보낸 주문을 엔진이 이미 갖고 있다. 대기 중이던 주문이면 첫 응답(체결 내역)을 잃은 것이다.
-                if (order.getEngineSyncStatus() == EngineSyncStatus.SUBMITTING) {
-                    log.error("엔진 접수 결과를 잃었다. 체결 내역을 확인해야 한다. orderId={} session={}",
-                            order.getOrderId(), inbox.getEngineSessionId());
-                    order.updateEngineSyncToReconcileRequired();
+                if (order.getEngineSyncStatus() == EngineSyncStatus.REPLAYING) {
+                    order.updateEngineSyncToSynced();
+                    return false;
                 }
-                return false;
+                order.updateEngineSyncToReconcileRequired();
+                return true;
             }
             rejectOrUnresolved(order, "엔진 거절: " + result.rejectionReason());
-            return false;
+            return order.getEngineSyncStatus() == EngineSyncStatus.RECONCILE_REQUIRED;
         }
 
-        if (order.getStatus() == OrderStatus.PENDING && order.getEngineSyncStatus() != EngineSyncStatus.CANCELING) {
+        if (order.getEngineSyncStatus() == EngineSyncStatus.SUBMITTING
+                || order.getEngineSyncStatus() == EngineSyncStatus.REPLAYING) {
             order.updateEngineSyncToSynced();
         }
         applyTrades(inbox, result, locked);
@@ -131,30 +134,16 @@ public class OrderSettlementService {
         requireSameOrder(inbox, result.orderId(), result.stockId());
         Order order = lock(Set.of(inbox.getOrderId())).order(inbox.getOrderId());
 
-        String reason = result.success() ? "NONE" : result.failureReason();
-        switch (reason) {
-            case "NONE", EngineCancelResult.ALREADY_CANCELED, EngineCancelResult.ORDER_NOT_FOUND -> {
-                // ORDER_NOT_FOUND: 엔진이 재시작돼 주문을 잃었다. 이후 체결될 수 없으므로 취소로 확정한다.
-                if (result.success() && result.canceledQuantity() != order.getRemainingQuantity()) {
-                    log.warn("엔진 취소 수량과 DB 잔량이 다르다(반영되지 않은 체결이 있을 수 있다). orderId={} canceled={} remaining={}",
-                            order.getOrderId(), result.canceledQuantity(), order.getRemainingQuantity());
-                }
-                order.updateStatusToCanceledByEngine();
-            }
-            case EngineCancelResult.ALREADY_FILLED -> {
-                if (order.getStatus() == OrderStatus.COMPLETE) {
-                    order.updateEngineSyncToSynced();
-                } else {
-                    // 엔진은 전량 체결이라는데 DB에 반영되지 않은 체결이 있다. 수신함 재처리로 채워지면 COMPLETE가 된다.
-                    log.error("엔진은 전량 체결, DB는 잔량이 남았다. orderId={} filled={}/{}",
-                            order.getOrderId(), order.getFilledQuantity(), order.getQuantity());
-                    order.updateEngineSyncToReconcileRequired();
-                }
-            }
-            default -> {
-                log.error("엔진이 취소를 거절했다. orderId={} reason={}", order.getOrderId(), reason);
-                order.updateEngineSyncToReconcileRequired();
-            }
+        if (result.success() && result.canceledQuantity() == order.getRemainingQuantity()) {
+            order.updateStatusToCanceledByEngine();
+        } else if (EngineCancelResult.ALREADY_FILLED.equals(result.failureReason())
+                && order.getStatus() == OrderStatus.COMPLETE) {
+            order.updateEngineSyncToSynced();
+        } else {
+            log.error("엔진 취소 결과를 확인해야 한다. orderId={} canceled={} remaining={} reason={}",
+                    order.getOrderId(), result.canceledQuantity(), order.getRemainingQuantity(), result.failureReason());
+            order.updateEngineSyncToReconcileRequired();
+            return true;
         }
         return false;
     }
@@ -162,12 +151,14 @@ public class OrderSettlementService {
     private boolean applyError(EngineResult inbox, EngineErrorReply error) {
         Order order = lock(Set.of(inbox.getOrderId())).order(inbox.getOrderId());
         if (error.isAmbiguous()) {
-            log.error("엔진 내부 오류로 처리 여부를 알 수 없다. 재연결 복구로 다시 맞춘다. orderId={} type={}",
+            log.error("엔진 내부 오류로 처리 여부를 알 수 없다. orderId={} type={}",
                     order.getOrderId(), inbox.getRequestType());
+            order.updateEngineSyncToReconcileRequired();
             return true;
         }
         if (inbox.getRequestType() == EngineRequestType.ORDER) {
             rejectOrUnresolved(order, "엔진 오류: " + error.code());
+            return order.getEngineSyncStatus() == EngineSyncStatus.RECONCILE_REQUIRED;
         } else if (order.getEngineSyncStatus() == EngineSyncStatus.CANCELING) {
             // 형식 오류로 엔진이 취소를 처리하지 않았다. 취소 요청 전 상태로 되돌린다.
             log.error("엔진이 취소 요청을 처리하지 않았다. orderId={} code={}", order.getOrderId(), error.code());
@@ -204,11 +195,10 @@ public class OrderSettlementService {
             Stock stock = buy.getStock();
             if (buy.isUserOrder()) {
                 User buyer = locked.user(buy.getUser().getUserId());
-                buyer.updateBalance(-amount);
-                if (buyer.getBalance() < 0) {
-                    log.error("체결 후 잔고가 음수다. 예약 계산을 확인해야 한다. userId={} balance={}",
-                            buyer.getUserId(), buyer.getBalance());
+                if (buyer.getBalance() < amount) {
+                    throw new IllegalStateException("체결 금액이 매수 잔고를 넘습니다. userId=" + buyer.getUserId());
                 }
+                buyer.updateBalance(-amount);
                 userStockRepository.findByUserAndStock(buyer, stock).ifPresentOrElse(
                         holding -> holding.addQuantity(quantity, engineTrade.price()),
                         () -> userStockRepository.save(new UserStock(buyer, stock, quantity, engineTrade.price())));

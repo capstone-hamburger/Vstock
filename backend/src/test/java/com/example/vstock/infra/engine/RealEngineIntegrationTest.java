@@ -6,7 +6,6 @@ import com.example.vstock.domain.order.dto.OrderResponse;
 import com.example.vstock.domain.order.entity.EngineSyncStatus;
 import com.example.vstock.domain.order.entity.Order;
 import com.example.vstock.domain.order.entity.OrderStatus;
-import com.example.vstock.domain.order.service.OrderEngineService;
 import com.example.vstock.domain.order.service.OrderSettlementService;
 import com.example.vstock.domain.stock.dto.CandleResponse;
 import com.example.vstock.domain.stock.dto.PriceResponse;
@@ -77,13 +76,7 @@ class RealEngineIntegrationTest extends EngineIntegrationSupport {
     private LatestPriceStore latestPriceStore;
 
     @Autowired
-    private OrderEngineService engineService;
-
-    @Autowired
     private OrderSettlementService settlementService;
-
-    @Autowired
-    private EngineResultService engineResultService;
 
     @DynamicPropertySource
     static void engineEndpoint(DynamicPropertyRegistry registry) {
@@ -157,16 +150,6 @@ class RealEngineIntegrationTest extends EngineIntegrationSupport {
         assertThat(balance(seller)).isEqualTo(70_700L);
         assertThat(holdingQuantity(seller)).isEqualTo(3);
         assertThat(holdingQuantity(buyer) + holdingQuantity(buyer2)).isEqualTo(7);
-
-        // 같은 취소를 엔진에 다시 보내면 ALREADY_CANCELED → 상태는 그대로, 중복 해제 없음
-        transactions.executeWithoutResult(status -> {
-            Order order = em.find(Order.class, partial.getOrderId());
-            org.springframework.test.util.ReflectionTestUtils.setField(order, "status", OrderStatus.PENDING);
-            order.updateEngineSyncToCanceling();
-        });
-        engineService.cancelOrder(partial.getOrderId()).get(5, TimeUnit.SECONDS);
-        assertThat(order(partial.getOrderId()).getStatus()).isEqualTo(OrderStatus.CANCELED);
-        assertThat(balance(buyer2)).isEqualTo(200_000L - 40_400L);
 
         // 실제 엔진 응답 원문을 다시 처리해도 한 번만 반영된다
         List<EngineResult> rows = transactions.execute(status -> em.createQuery(

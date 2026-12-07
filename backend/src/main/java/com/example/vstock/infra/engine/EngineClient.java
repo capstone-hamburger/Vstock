@@ -125,18 +125,22 @@ public class EngineClient {
     }
 
     private CompletableFuture<EngineResponse> send(EngineRequest request, boolean recovery) {
+        CompletableFuture<EngineResponse> response = new CompletableFuture<>();
+        send(request, recovery, response);
+        return response;
+    }
+
+    boolean send(EngineRequest request, boolean recovery, CompletableFuture<EngineResponse> response) {
         String text = codec.toJson(request);
-        Pending item;
-        EngineTransport current;
         synchronized (lock) {
             boolean usable = state == State.READY || (recovery && state == State.RECOVERING);
             if (!usable) {
-                return CompletableFuture.failedFuture(
+                response.completeExceptionally(
                         new EngineUnavailableException("엔진에 연결되지 않았습니다. stockId=" + stockId + ", state=" + state));
+                return false;
             }
-            current = transport;
-            item = new Pending(new CompletableFuture<>(), System.nanoTime());
-            pending.addLast(item);
+            EngineTransport current = transport;
+            pending.addLast(new Pending(response, System.nanoTime()));
             // 응답 순서와 대기열 순서를 맞추기 위해 전송도 잠금 안에서 끝낸다.
             try {
                 current.send(text).get(properties.connectTimeout().toMillis(), TimeUnit.MILLISECONDS);
@@ -147,7 +151,7 @@ public class EngineClient {
                 disconnectLocked(current, e);
             }
         }
-        return item.future();
+        return true;
     }
 
     /** 가장 오래 기다린 요청이 제한 시간을 넘었으면 연결을 끊는다. 끊으면 재연결 후 복구가 다시 맞춘다. */
@@ -196,23 +200,20 @@ public class EngineClient {
         if (reply.isEmpty()) {
             return;
         }
-        Pending item;
-        String session;
         synchronized (lock) {
             if (source != transport) {
                 return;
             }
-            item = pending.pollFirst();
-            session = sessionId;
+            Pending item = pending.pollFirst();
+            if (item == null) {
+                log.error("요청 없이 도착한 엔진 응답을 버린다. stockId={} payload={}", stockId, text);
+                return;
+            }
             if (reply.get() instanceof EngineOrderResult result) {
                 checkTradeSequence(result);
             }
+            item.future().complete(new EngineResponse(sessionId, reply.get(), text));
         }
-        if (item == null) {
-            log.error("요청 없이 도착한 엔진 응답을 버린다. stockId={} payload={}", stockId, text);
-            return;
-        }
-        item.future().complete(new EngineResponse(session, reply.get(), text));
     }
 
     // 백엔드 연결 하나로 모든 주문을 보내면 tradeId는 1씩 늘어난다. 건너뛰면 다른 연결의 주문이 체결됐거나 응답이 유실된 것이다.

@@ -22,7 +22,8 @@ import lombok.NoArgsConstructor;
  */
 @Getter
 @Entity
-@Table(name = "engine_results", indexes = @Index(name = "idx_engine_results_processed", columnList = "processed, engine_result_id"))
+@Table(name = "engine_results", indexes = @Index(name = "idx_engine_results_stock_processed",
+        columnList = "stock_id, processed, engine_result_id"))
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class EngineResult extends BaseTimeEntity {
 

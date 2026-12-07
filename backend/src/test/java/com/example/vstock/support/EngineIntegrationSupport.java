@@ -61,6 +61,8 @@ public abstract class EngineIntegrationSupport {
     @AfterEach
     void cleanUpEngineData() {
         transactions.executeWithoutResult(status -> {
+            em.createQuery("delete from OrderSubmission s where s.userId in :users")
+                    .setParameter("users", userIds).executeUpdate();
             em.createNativeQuery("delete from trades where stock_id = :id").setParameter("id", stockId()).executeUpdate();
             em.createNativeQuery("delete from engine_results where stock_id = :id").setParameter("id", stockId())
                     .executeUpdate();

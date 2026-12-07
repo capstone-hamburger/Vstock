@@ -36,6 +36,7 @@ import lombok.NoArgsConstructor;
         name = "orders",
         indexes = {
                 @Index(name = "idx_orders_stock_id_status", columnList = "stock_id, status"),
+                @Index(name = "idx_orders_stock_engine_sync", columnList = "stock_id, engine_sync_status"),
                 @Index(name = "idx_orders_user_id", columnList = "user_id"),
                 @Index(name = "idx_orders_bot_id", columnList = "bot_id")
         }
@@ -132,9 +133,17 @@ public class Order extends BaseTimeEntity {
         return quantity - filledQuantity;
     }
 
-    /** 엔진에 보내기 전 저장할 때 호출한다. 응답이 반영되기 전까지 예약은 유지된다. */
+    public void updateEngineSyncToQueued() {
+        engineSyncStatus = EngineSyncStatus.QUEUED;
+    }
+
+    /** 전송 직전 커밋한다. 재시작 시에는 엔진이 이미 처리했을 수 있다. */
     public void updateEngineSyncToSubmitting() {
         engineSyncStatus = EngineSyncStatus.SUBMITTING;
+    }
+
+    public void updateEngineSyncToReplaying() {
+        engineSyncStatus = EngineSyncStatus.REPLAYING;
     }
 
     /** 엔진이 주문을 접수했다. 체결은 {@link #applyFill(int)}로 따로 반영한다. */
@@ -196,7 +205,6 @@ public class Order extends BaseTimeEntity {
         filledQuantity += fillQuantity;
         if (filledQuantity == quantity && status == OrderStatus.PENDING) {
             status = OrderStatus.COMPLETE;
-            engineSyncStatus = engineSyncStatus == null ? null : EngineSyncStatus.SYNCED;
         }
     }
 

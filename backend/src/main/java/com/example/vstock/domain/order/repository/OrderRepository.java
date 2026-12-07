@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -38,4 +39,20 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
             """)
     List<Order> findAllForEngineRecovery(@Param("stockId") Long stockId, @Param("status") OrderStatus status,
                                          @Param("syncStatuses") Collection<EngineSyncStatus> syncStatuses);
+
+    @Query("""
+            select count(o) > 0 from Order o
+            where o.stock.stockId = :stockId and o.engineSyncStatus = :syncStatus
+            """)
+    boolean findEngineSyncStatusPresent(@Param("stockId") Long stockId,
+                                        @Param("syncStatus") EngineSyncStatus syncStatus);
+
+    @Modifying
+    @Query("""
+            update Order o set o.engineSyncStatus = :target
+            where o.stock.stockId = :stockId and o.engineSyncStatus in :sources
+            """)
+    int updateEngineSyncStatus(@Param("stockId") Long stockId,
+                               @Param("sources") Collection<EngineSyncStatus> sources,
+                               @Param("target") EngineSyncStatus target);
 }

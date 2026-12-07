@@ -10,7 +10,9 @@ import lombok.RequiredArgsConstructor;
 @Getter
 @RequiredArgsConstructor
 public enum EngineSyncStatus {
+    QUEUED("엔진에 전송하기 전"),
     SUBMITTING("엔진 접수 결과 대기"),
+    REPLAYING("재적재 결과 대기"),
     SYNCED("엔진 결과 반영 완료"),
     CANCELING("엔진 취소 결과 대기"),
     RECONCILE_REQUIRED("엔진 결과 유실, 수동 확인 필요");

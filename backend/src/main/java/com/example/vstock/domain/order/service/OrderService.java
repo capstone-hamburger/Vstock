@@ -5,6 +5,8 @@ import com.example.vstock.domain.order.dto.OrderResponse;
 import com.example.vstock.infra.engine.EngineGateway;
 import com.example.vstock.infra.engine.EngineUnavailableException;
 import com.example.vstock.infra.engine.EngineProperties;
+import java.util.Objects;
+import java.util.stream.IntStream;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -20,7 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
  * 묶는다. 이 클래스는 트랜잭션을 열지 않는다. DB 커밋 뒤에 엔진을 호출해야 롤백된 주문이 엔진에 남지 않는다.
  *
  * <p>엔진 결과는 {@code vstock.engine.request-timeout}까지 기다려 응답에 담는다. 그 안에 오지 않으면 대기
- * 상태(PENDING)로 응답하고, 결과는 도착하는 대로(또는 재연결 복구에서) 반영된다.
+ * 상태(PENDING)로 응답한다. 수신함에 저장된 결과는 도착 순서대로 반영한다.
  */
 @Slf4j
 @Service
@@ -31,6 +33,7 @@ public class OrderService {
     private final OrderEngineService engineService;
     private final EngineGateway gateway;
     private final EngineProperties properties;
+    private final Object[] attemptLocks = IntStream.range(0, 64).mapToObj(ignored -> new Object()).toArray();
 
     public OrderResponse createOrder(Long userId, CreateOrderRequest request) {
         if (!gateway.isEnabled()) {
@@ -46,9 +49,26 @@ public class OrderService {
         if (!gateway.isEnabled()) {
             return commandService.deleteOrder(userId, orderId);
         }
-        var order = commandService.updateOrderToCanceling(userId, orderId);
-        awaitEngine(engineService.cancelOrder(order.getOrderId()), orderId);
+        awaitEngine(engineService.updateOrderCancellation(userId, orderId), orderId);
         return commandService.findOrder(orderId);
+    }
+
+    public OrderCommandService.OrderOutcome createIdempotentOrder(Long userId, CreateOrderRequest request, String key) {
+        int lockIndex = Math.floorMod(Objects.hash(userId, key), attemptLocks.length);
+        synchronized (attemptLocks[lockIndex]) {
+            boolean enabled = gateway.isEnabled();
+            var attempt = commandService.createOrderSubmission(userId, request, key, enabled,
+                    request.getStockId() != null && gateway.isReady(request.getStockId()));
+            ResponseStatusException failure = null;
+            if (enabled && attempt.newOrderId() != null) {
+                try {
+                    awaitEngine(engineService.submitOrder(attempt.newOrderId()), attempt.newOrderId());
+                } catch (ResponseStatusException e) {
+                    failure = e;
+                }
+            }
+            return commandService.updateOrderSubmissionResponse(attempt.submissionId(), failure);
+        }
     }
 
     private void requireReady(Long stockId) {
@@ -69,8 +89,7 @@ public class OrderService {
             if (cause instanceof EngineUnavailableException) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "체결 엔진에 연결되지 않았습니다.");
             }
-            // 응답 유실 등: 주문은 대기 상태로 남고 재연결 복구에서 확정된다.
-            log.warn("엔진 결과를 받지 못했다. 재연결 후 복구한다. orderId={}: {}", orderId, cause.getMessage());
+            log.warn("엔진 결과를 확정하지 못했다. orderId={}: {}", orderId, cause.getMessage());
         }
     }
 }

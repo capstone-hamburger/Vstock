@@ -4,7 +4,7 @@ import com.example.vstock.infra.engine.dto.EngineResponse;
 import com.example.vstock.infra.engine.entity.EngineRequestType;
 import com.example.vstock.infra.engine.entity.EngineResult;
 import com.example.vstock.infra.engine.repository.EngineResultRepository;
-import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -25,17 +25,12 @@ public class EngineResultService {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void updateEngineResultFailure(Long engineResultId, Throwable error) {
-        engineResultRepository.findById(engineResultId)
+        engineResultRepository.findByIdForUpdate(engineResultId).filter(result -> !result.isProcessed())
                 .ifPresent(result -> result.updateFailure(error.getClass().getSimpleName() + ": " + error.getMessage()));
     }
 
-    /** 아직 반영하지 못한 응답. 계속 실패한 행({@code maxAttempts} 이상)은 수동 확인 대상으로 남긴다. */
     @Transactional(readOnly = true)
-    public List<Long> findUnprocessedIds(Long stockId, int maxAttempts) {
-        List<EngineResult> rows = stockId == null
-                ? engineResultRepository.findTop100ByProcessedFalseAndAttemptsLessThanOrderByEngineResultIdAsc(maxAttempts)
-                : engineResultRepository.findTop100ByStockIdAndProcessedFalseAndAttemptsLessThanOrderByEngineResultIdAsc(
-                        stockId, maxAttempts);
-        return rows.stream().map(EngineResult::getEngineResultId).toList();
+    public Optional<EngineResult> findFirstUnprocessed(Long stockId) {
+        return engineResultRepository.findFirstByStockIdAndProcessedFalseOrderByEngineResultIdAsc(stockId);
     }
 }
