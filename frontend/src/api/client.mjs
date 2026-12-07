@@ -74,12 +74,12 @@ export function createApiClient({fetcher = (...args) => fetch(...args), timeoutM
       csrf = null;
       return request(path, {...options, retryCsrf: false});
     }
-    if (idempotencyKey && (response.status === 408 || response.status >= 500)) throw orderResultUnknown();
+    if (idempotencyKey && response.status === 408) throw orderResultUnknown();
 
     let raw;
     try { raw = await response.text(); }
     catch (error) {
-      if (idempotencyKey && response.ok) throw orderResultUnknown();
+      if (idempotencyKey && (response.ok || response.status >= 500)) throw orderResultUnknown();
       if (!idempotencyKey) throw error;
     }
     let data = null;

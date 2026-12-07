@@ -161,11 +161,22 @@ test('주문 전송 뒤 타임아웃, 서버 오류, 회원이 다른 응답은 
   for (const result of [
     {status: 408},
     {status: 503},
+    {status: 503, body: {message: 'Service Unavailable'}},
     {status: 201, body: {...placedOrder, userId: otherAccount.userId}},
   ]) {
     response = result;
     await assert.rejects(api.createOrder(intent, account), {code: 'ORDER_RESULT_UNKNOWN'});
   }
+});
+
+test('백엔드가 엔진 미연결로 확정한 503은 주문 실패를 표시한다', async () => {
+  const message = '체결 엔진에 연결되지 않았습니다.';
+  const {fetcher} = fakeServer({
+    'GET /auth/csrf': () => csrf('t1', account),
+    'POST /orders': () => ({status: 503, body: {message}}),
+  });
+  const api = createVstockApi(createApiClient({fetcher}));
+  await assert.rejects(api.createOrder(intent, account), {status: 503, message});
 });
 
 test('로그아웃은 회원을 확인하고 주문용 비교 헤더를 보내지 않는다', async () => {

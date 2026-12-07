@@ -4,6 +4,7 @@ import {ApiError, orderResultUnknown, sessionChanged} from './client.mjs';
 // 서버가 제공하는 봉 간격(CandleInterval). 분(1m)과 달(1M)을 대소문자로 구분한다.
 export const CANDLE_INTERVALS = ['1m', '10m', '1h', '1d', '1M'];
 export const CHART_LIMIT = 120; // 서버 기본 300, 최대 1000
+const ENGINE_UNAVAILABLE_MESSAGE = '체결 엔진에 연결되지 않았습니다.';
 
 const sectorLabels = {FINANCE: '금융', IT: 'IT', MEDICAL: '의료'};
 const sectorColors = {FINANCE: '#f0ab50', IT: '#6c8ef5', MEDICAL: '#67b99c'};
@@ -133,6 +134,9 @@ export function createVstockApi(client) {
       return toOrder(data);
     } catch (error) {
       if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      // 엔진 미연결로 확정된 실패는 백엔드가 같은 키로 재생한다.
+      if (error.status === 503 && error.message === ENGINE_UNAVAILABLE_MESSAGE) throw error;
+      if (error.status >= 500) throw orderResultUnknown();
       if (error.status === 409) throw new ApiError(side === 'sell' ? '매도 가능한 주식 수량이 부족해요.' : '주문 가능한 잔고가 부족해요.', 409);
       if (error.status === 404) throw new ApiError('종목 또는 회원 정보를 찾지 못했어요.', 404);
       throw error;
