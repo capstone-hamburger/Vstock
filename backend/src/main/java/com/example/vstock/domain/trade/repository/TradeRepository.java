@@ -1,7 +1,9 @@
 package com.example.vstock.domain.trade.repository;
 
 import com.example.vstock.domain.trade.entity.Trade;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -10,6 +12,26 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 public interface TradeRepository extends JpaRepository<Trade, Long> {
+
+    @Query(value = """
+            select order_id, sum(cast(price as decimal(19, 0)) * quantity), sum(quantity)
+            from (
+                select buy_order_id as order_id, price, quantity from trades where buy_order_id in (:orderIds)
+                union all
+                select sell_order_id as order_id, price, quantity from trades where sell_order_id in (:orderIds)
+            ) as order_trades
+            group by order_id
+            """, nativeQuery = true)
+    List<OrderFillTotals> findOrderFillTotals(@Param("orderIds") Collection<Long> orderIds);
+
+    record OrderFillTotals(Long orderId, BigDecimal amount, BigDecimal quantity) { }
+
+    @Query("""
+            select t from Trade t
+            where t.buyOrderId = :orderId or t.sellOrderId = :orderId
+            order by t.executedAt asc, t.tradeId asc
+            """)
+    List<Trade> findOrderTrades(@Param("orderId") Long orderId);
 
     /** 같은 엔진 체결을 이미 저장했는지. */
     boolean existsByEngineSessionIdAndEngineTradeId(String engineSessionId, Long engineTradeId);

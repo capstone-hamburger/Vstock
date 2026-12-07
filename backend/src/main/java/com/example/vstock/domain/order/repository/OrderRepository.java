@@ -1,19 +1,77 @@
 package com.example.vstock.domain.order.repository;
 
+import com.example.vstock.domain.order.entity.EngineSyncStatus;
 import com.example.vstock.domain.order.entity.Order;
 import com.example.vstock.domain.order.entity.OrderStatus;
 import com.example.vstock.domain.order.entity.OrderType;
 import com.example.vstock.domain.user.entity.User;
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface OrderRepository extends JpaRepository<Order, Long> {
+
+    @Query("""
+            select o from Order o join fetch o.stock
+            where o.user.userId = :userId and o.traderType = com.example.vstock.domain.order.entity.TraderType.USER
+              and o.status in :statuses
+              and (:stockId is null or o.stock.stockId = :stockId)
+              and (:cursor is null or o.orderId < :cursor)
+            order by o.orderId desc
+            """)
+    List<Order> findUserOrders(@Param("userId") Long userId, @Param("statuses") Collection<OrderStatus> statuses,
+                               @Param("stockId") Long stockId, @Param("cursor") Long cursor, Pageable pageable);
+
+    @Query("""
+            select count(o) > 0 from Order o
+            where o.orderId = :orderId and o.user.userId = :userId
+              and o.traderType = com.example.vstock.domain.order.entity.TraderType.USER
+            """)
+    boolean findUserOrderPresent(@Param("userId") Long userId, @Param("orderId") Long orderId);
 
     List<Order> findAllByUserAndTypeAndStatus(User user, OrderType type, OrderStatus status);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Order> findByOrderIdAndUser(Long orderId, User user);
+
+    /** 잠그기 전에 주문자(회원)만 확인한다. 엔티티를 읽지 않아 잠근 뒤 오래된 값을 쓰지 않는다. */
+    @Query("select distinct o.user.userId from Order o where o.orderId in :orderIds and o.user is not null")
+    List<Long> findUserIdsByOrderIds(@Param("orderIds") Collection<Long> orderIds);
+
+    /** 주문 ID 오름차순으로 잠근다. 여러 주문을 잠글 때는 항상 회원을 먼저, 그다음 주문을 잠근다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from Order o where o.orderId in :orderIds order by o.orderId asc")
+    List<Order> findAllByOrderIdsForUpdate(@Param("orderIds") Collection<Long> orderIds);
+
+    /** 엔진 재연결 후 다시 맞출 주문. 주문 ID 오름차순(접수 순서)이다. */
+    @Query("""
+            select o from Order o
+            where o.stock.stockId = :stockId and o.status = :status and o.engineSyncStatus in :syncStatuses
+            order by o.orderId asc
+            """)
+    List<Order> findAllForEngineRecovery(@Param("stockId") Long stockId, @Param("status") OrderStatus status,
+                                         @Param("syncStatuses") Collection<EngineSyncStatus> syncStatuses);
+
+    @Query("""
+            select count(o) > 0 from Order o
+            where o.stock.stockId = :stockId and o.engineSyncStatus = :syncStatus
+            """)
+    boolean findEngineSyncStatusPresent(@Param("stockId") Long stockId,
+                                        @Param("syncStatus") EngineSyncStatus syncStatus);
+
+    @Modifying
+    @Query("""
+            update Order o set o.engineSyncStatus = :target
+            where o.stock.stockId = :stockId and o.engineSyncStatus in :sources
+            """)
+    int updateEngineSyncStatus(@Param("stockId") Long stockId,
+                               @Param("sources") Collection<EngineSyncStatus> sources,
+                               @Param("target") EngineSyncStatus target);
 }

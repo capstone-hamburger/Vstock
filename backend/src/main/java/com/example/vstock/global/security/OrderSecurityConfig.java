@@ -23,7 +23,7 @@ public class OrderSecurityConfig {
     @Bean
     SecurityFilterChain orderSecurityFilterChain(HttpSecurity http) throws Exception {
         return http
-                .securityMatcher("/orders/**", "/auth/csrf", LOGIN_PATH, "/auth/logout")
+                .securityMatcher("/orders/**", "/users/me/orders/**", "/auth/csrf", LOGIN_PATH, "/auth/logout")
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/auth/csrf", LOGIN_PATH).permitAll()
                         .anyRequest().hasRole("USER"))
