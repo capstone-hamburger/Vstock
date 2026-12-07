@@ -1,32 +1,101 @@
 # Vstock Frontend
 
-Vstock 웹 클라이언트. **아직 초기화되지 않았다.**
+Vstock 웹 클라이언트. 기존 프로토타입(spring-prototype/web)의 React 화면·CSS·SVG 차트를 가져와 현재 팀 백엔드 API에 연결했다.
 
 공통 컨벤션(브랜치/커밋/이슈/PR)은 루트 [README.md](../README.md), 협업 프로세스는 루트 [CONTRIBUTING.md](../CONTRIBUTING.md)를 참고한다.
 
 ---
 
-## 시작하기
+## 기술 스택
 
-프론트엔드 담당자가 스택을 확정한 뒤 이 디렉터리에서 프로젝트를 초기화한다. 루트가 아니라 **`frontend/` 안에서** 초기화해야 한다.
+| 항목 | 버전 |
+| --- | --- |
+| Node.js | 22.12 이상 |
+| React | 19.2.0 |
+| Vite | 7.1.7 |
+| @stomp/stompjs | 7.5.0 |
+
+별도 UI 라이브러리 없이 원본의 `styles.css`(반응형 포함)와 SVG 차트를 그대로 쓴다.
+
+## 설치 / 실행 / 빌드
+
+모든 명령은 `frontend/`에서 실행한다.
 
 ```bash
-cd frontend
-# 예시 - 실제 스택은 팀 논의 후 결정
-# npm create vite@latest . -- --template react-ts
+npm install
+npm run dev      # http://localhost:5173
+npm test         # node --test tests/*.test.mjs
+npm run build    # dist/ 에 생성
 ```
 
-초기화 후 이 문서에 다음 내용을 채운다.
+개발 서버는 반드시 `http://localhost:5173`으로 연다. 백엔드의 소켓 핸드셰이크가 Origin을 검사하고(`vstock.websocket.allowed-origins`), 기본 허용 목록에 `127.0.0.1`은 없다.
 
-- 기술 스택과 버전
-- 설치 / 실행 / 빌드 명령
-- 환경변수 (`.env.example` 추가, 실제 `.env`는 커밋 금지)
-- 백엔드 API 연동 방법 (base URL, 프록시 설정)
+## 환경변수
 
-코드 컨벤션(컴포넌트 네이밍, 디렉터리 구조, 상태 관리 규칙 등)은 `frontend/CONTRIBUTING.md`를 새로 만들어 작성한다.
+| 이름 | 기본값 | 설명 |
+| --- | --- | --- |
+| `VITE_API_TARGET` | `http://localhost:8080` | 개발 서버가 `/auth`, `/orders`, `/stocks`, `/ws`를 넘길 백엔드 주소 |
 
----
+다른 포트의 백엔드를 쓰려면 `VITE_API_TARGET=http://localhost:18080 npm run dev`처럼 지정한다.
+
+## 디렉터리 구조
+
+```
+src/
+├── main.jsx              # 진입점. ?presentation= 이면 발표용 화면
+├── App.jsx               # 로그인 상태, 화면 전환, 주문·취소 모달
+├── Presentation.jsx      # 발표용 화면 (가상 데이터, 서버 미연결)
+├── presentation.mjs      # 발표용 가상 데이터
+├── hooks.js              # 종목·현재가·봉 데이터 훅 (REST 스냅샷 + 소켓 변경분)
+├── api/
+│   ├── client.mjs        # fetch, 세션 쿠키, CSRF 토큰
+│   ├── vstock.mjs        # 백엔드 엔드포인트와 응답 변환
+│   ├── stream.mjs        # STOMP(/ws) 구독
+│   └── pending-apis.mjs  # 아직 없는 API 목록 (화면의 준비 상태 표시에 사용)
+├── lib/                  # 표시 형식, 차트 계산, 주문 상태 (순수 함수, 테스트 대상)
+├── components/           # 공통 UI, 캔들 차트, 호가창, 주문 입력, 주문 내역
+└── pages/                # 거래소, 내 자산, 투자 대회, 시장 뉴스, 시장 개요, 로그인
+```
+
+화면 컴포넌트는 서버 응답을 직접 다루지 않는다. 응답 형태가 바뀌면 `api/vstock.mjs`의 변환 함수만 고친다.
 
 ## 백엔드 연동
 
-백엔드 API 서버는 `backend/`에서 별도로 실행한다. 실행 방법은 [backend/README.md](../backend/README.md) 참고.
+같은 출처로 호출한다. 개발 중에는 Vite 프록시가, 배포 시에는 같은 서버나 리버스 프록시가 경로를 넘겨야 한다.
+
+| 기능 | 요청 | 비고 |
+| --- | --- | --- |
+| CSRF 토큰·회원 | `GET /auth/csrf` → `{token, headerName, userId, email}` | 비로그인 상태에서는 `userId`와 `email`이 모두 `null`. 주문 요청의 403은 같은 회원의 토큰을 갱신한 뒤 한 번 재시도 |
+| 로그인 | `POST /auth/login` (`email`, `password`, URL 인코딩 폼) | 성공 204, 실패 401. 세션 쿠키(JSESSIONID) |
+| 로그아웃 | `POST /auth/logout` | 204 |
+| 종목 | `GET /stocks/{stockId}` → `{stockId, name, sector, currentPrice}` | 종목 식별자는 숫자 `stockId` |
+| 차트 | `GET /stocks/{stockId}/candles?interval=&limit=` | 간격 `1m, 10m, 1h, 1d, 1M`. 화면은 120개 요청(서버 기본 300, 최대 1000) |
+| 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 결과 확인이 필요하면 같은 요청 본문과 `Idempotency-Key`로 재전송. 201 + 주문. 잔고·보유 부족 409 |
+| 주문 취소 | `DELETE /orders/{orderId}` | 200 + 주문. 이미 체결·취소면 409 |
+| 현재가 | `SUB /topic/stocks/{stockId}/price` | `{stockId, price, quantity, executedAt}` |
+| 봉 | `SUB /topic/stocks/{stockId}/candles/{interval}` | 같은 `time`의 봉을 교체. REST 응답 `seq` 이하 메시지는 버린다 |
+
+주문 상태는 `PENDING`(미체결·부분 체결) · `COMPLETE`(체결 완료) · `CANCELED`(취소)로 표시한다. 전일 종가와 당일 고가·저가·거래량은 일봉(`interval=1d&limit=2`)에서 KST 기준으로 계산하고, 현재가 메시지로 갱신한다. 소켓이 다시 연결되면 종목과 차트를 REST로 다시 받는다.
+
+로그인과 새로고침 시 서버가 확인한 회원 ID로 탭의 주문 내역을 구분한다. 다른 탭에서 로그인하거나 로그아웃하면 기존 화면을 로그인 화면으로 돌린다. 주문 생성과 취소의 `X-Expected-User-Id`는 서버가 인증된 회원과 비교하는 값이다. 주문의 소유자는 서버가 인증 정보로 결정한다. 서버가 `409 USER_MISMATCH`를 반환하면 다시 로그인해야 한다.
+
+실거래소 화면에는 위 회원 확인 및 주문 헤더 계약을 지원하는 백엔드가 필요하다. 응답이 끊긴 주문은 탭의 세션 저장소에 남은 같은 요청 본문과 멱등 키로 다시 보낼 수 있다. 앞선 요청이 접수되지 않았다면 재전송 시 접수될 수 있다.
+
+## 아직 없는 API (화면에 준비 상태로 표시)
+
+| 요청 | 쓰는 곳 |
+| --- | --- |
+| `POST /auth/signup` | 회원가입 탭 |
+| `GET /stocks` | 종목 목록. 지금은 `/stocks/1`부터 404가 나올 때까지 조회한다 |
+| `GET /users/me/account`, `GET /users/me/stocks` | 주문 가능 금액·예약금·보유 종목·평가손익 (내 자산, 주문 패널) |
+| `GET /orders?status=PENDING` 또는 `SUB /user/queue/orders` | 주문 목록과 체결 결과 갱신. 지금은 이 브라우저에서 접수·취소한 주문의 응답만 보여 준다 |
+| `/topic/stocks/{id}/orderbook` 발행 데이터 | 호가창. 경로는 있으나 발행 코드와 payload 형식이 없다 |
+| `GET /users/me/equity-history` | 일별 자산 기록 |
+| `GET /competitions` | 투자 대회와 순위 |
+| `GET /news`, `GET /stocks/{id}/profile` | 시장 뉴스, 기업 소개 |
+
+그 밖에 시장가 주문은 서버가 지원하지 않아 비활성화했다. 오류 응답 본문에 `message`가 없어(Spring 기본 설정) 상태 코드별 문구로 대신 표시한다.
+
+## 발표용 화면
+
+`?presentation=1`(거래소), `?presentation=market-overview`, `?presentation=competitions`는 `presentation.mjs`의 가상 데이터로만 그린다. 서버와 연결하지 않으며 상단에 "발표용 · 가상 데이터" 표시가 붙고 주문 버튼은 동작하지 않는다. 로그인 화면의 "발표용 화면 보기"로도 들어갈 수 있다.
