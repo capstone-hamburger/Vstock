@@ -11,7 +11,7 @@ import Portfolio from './pages/Portfolio.jsx';
 import Competitions from './pages/Competitions.jsx';
 import News from './pages/News.jsx';
 import {fmt, money, kst} from './lib/format.mjs';
-import {loadOrders, loadPendingOrder, orderOwner, saveOrders, savePendingOrder, upsertOrder} from './lib/orders.mjs';
+import {loadOrders, loadPendingOrder, saveOrders, savePendingOrder, upsertOrder} from './lib/orders.mjs';
 import {createSessionSync, randomId} from './lib/session.mjs';
 
 const sessionSync = createSessionSync(window);
@@ -160,12 +160,12 @@ function Market({session, onSessionLost, onLogout}) {
           <Emblem stock={modalStock}/>
           <p className="modal-lead"><b>{fmt(modal.order.quantity)}주</b>를 {money(modal.order.price)}에 {modal.order.side === 'buy' ? '매수' : '매도'}{pendingOrder ? ' 주문' : '할까요?'}</p>
           <div className="modal-summary"><span>종목<b>{stockName(modal.order.stockId)}</b></span><span>주문 방식<b>지정가</b></span><span>주문 유효기간<b>취소할 때까지 유지</b></span><span>예상 금액<b>{money(modal.order.quantity * modal.order.price)}</b></span></div>
-          <p className="muted">가상 자금으로 진행하는 모의 거래예요.</p>
+          <p className="muted">{pendingOrder ? '같은 주문을 다시 보내요. 앞선 요청이 접수되지 않았다면 이번에 접수될 수 있어요.' : '가상 자금으로 진행하는 모의 거래예요.'}</p>
         </div>
         <div className="modal-actions">
           <button className="button secondary" onClick={close} disabled={busy}>돌아가기</button>
           <button className={`button primary ${modal.order.side}`} disabled={busy} onClick={() => submitOrder(modal.order)}>
-            {busy ? '처리 결과 확인 중…' : pendingOrder ? '주문 결과 다시 확인' : `${modal.order.side === 'buy' ? '매수' : '매도'} 주문하기`}
+            {busy ? '처리 결과 확인 중…' : pendingOrder ? '같은 주문 다시 보내기' : `${modal.order.side === 'buy' ? '매수' : '매도'} 주문하기`}
           </button>
         </div>
       </>}
@@ -228,7 +228,7 @@ export default function App() {
   }
   if (restoring) return <div className="loading-screen" role="status">로그인 상태를 확인하고 있어요.</div>;
   if (!session) return <Login onLogin={login} error={loginError} setError={setLoginError}/>;
-  return <Market key={orderOwner(session)} session={session} onSessionLost={message => {
+  return <Market key={session.userId} session={session} onSessionLost={message => {
     if (activeSession.current === session) endSession(message);
   }} onLogout={logout}/>;
 }

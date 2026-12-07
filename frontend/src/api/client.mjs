@@ -1,6 +1,6 @@
 // HTTP 공통 처리. 세션 쿠키(JSESSIONID)와 Spring Security CSRF 토큰을 다룬다.
 //
-// 흐름: GET /auth/csrf → {token, headerName} 을 받아 GET 이외 요청 헤더에 싣는다.
+// GET /auth/csrf에서 보안 토큰과 서버가 확인한 회원 정보를 받는다.
 // 로그인·로그아웃하면 서버가 세션과 토큰을 바꾸므로 그 뒤에는 토큰을 다시 받아야 한다(clearCsrf).
 // 403의 CSRF 재시도는 주문을 요청한 회원과 갱신된 세션이 같을 때만 허용한다.
 
@@ -12,7 +12,6 @@ export class ApiError extends Error {
   }
 }
 
-const EXPECTED_USER_HEADER = 'X-Expected-User-Id';
 const IDEMPOTENCY_HEADER = 'Idempotency-Key';
 export const sessionChanged = () => new ApiError('로그인 세션이 바뀌었어요. 다시 로그인해 주세요.', 409, 'USER_MISMATCH');
 export const orderResultUnknown = () => new ApiError('처리 결과 확인 중', 0, 'ORDER_RESULT_UNKNOWN');
@@ -30,26 +29,34 @@ export function createApiClient({fetcher = (...args) => fetch(...args), timeoutM
   let csrf = null;
 
   async function fetchCsrf() {
-    const token = await request('/auth/csrf', {retryCsrf: false});
+    // 토큰 조회 오류는 주문 서버가 요청을 거절했다는 뜻이 아니다.
+    const token = await request('/auth/csrf').catch(error => { throw new ApiError(error.message); });
     if (!token || typeof token.token !== 'string' || typeof token.headerName !== 'string') {
       throw new ApiError('보안 토큰을 받지 못했어요. 잠시 후 다시 시도해 주세요.');
     }
+    const {userId, email} = token;
+    const anonymous = userId === null && email === null;
+    const authenticated = Number.isSafeInteger(userId) && userId > 0 && typeof email === 'string' && email.trim() !== '';
+    if (!anonymous && !authenticated) throw new ApiError('서버에서 로그인 계정을 확인하지 못했어요.');
     csrf = token;
     return token;
   }
 
   async function request(path, options = {}) {
-    const {method = 'GET', json, form, retryCsrf = true, session, idempotencyKey} = options;
+    const {method = 'GET', json, form, headers: extraHeaders, retryCsrf = true, session, idempotencyKey} = options;
     const mutating = method !== 'GET';
     if (session && !isCurrentSession(session)) throw sessionChanged();
     const token = mutating ? csrf ?? await fetchCsrf() : null;
-    if (session && (!isCurrentSession(session) || token?.userId !== session.userId)) throw sessionChanged();
-    const headers = {Accept: 'application/json'};
+    if (session) {
+      if (!isCurrentSession(session)) throw sessionChanged();
+      if (token?.userId === null) throw new ApiError(statusMessages[401], 401);
+      if (token?.userId !== session.userId || session.userId == null) throw sessionChanged();
+    }
+    const headers = {Accept: 'application/json', ...extraHeaders};
     let body;
     if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
     if (form !== undefined) { headers['Content-Type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(form).toString(); }
     if (token) headers[token.headerName] = token.token;
-    if (session?.userId != null) headers[EXPECTED_USER_HEADER] = String(session.userId);
     if (idempotencyKey) headers[IDEMPOTENCY_HEADER] = idempotencyKey;
 
     let response;
@@ -64,16 +71,15 @@ export function createApiClient({fetcher = (...args) => fetch(...args), timeoutM
     }
 
     if (response.status === 403 && mutating && retryCsrf) {
-      // 회원을 알 수 없는 구버전 토큰으로 다른 세션에서 요청을 재전송하지 않는다.
-      if (session && token.userId === undefined) throw sessionChanged();
-      await fetchCsrf();
+      csrf = null;
       return request(path, {...options, retryCsrf: false});
     }
+    if (idempotencyKey && (response.status === 408 || response.status >= 500)) throw orderResultUnknown();
 
     let raw;
     try { raw = await response.text(); }
     catch (error) {
-      if (idempotencyKey && (response.ok || response.status >= 500)) throw orderResultUnknown();
+      if (idempotencyKey && response.ok) throw orderResultUnknown();
       if (!idempotencyKey) throw error;
     }
     let data = null;

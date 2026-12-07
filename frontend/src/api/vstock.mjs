@@ -76,9 +76,7 @@ export function createVstockApi(client) {
 
   async function fetchSession(expected) {
     const {userId, email} = await client.fetchCsrf();
-    // 회원 필드가 없는 구버전은 로그인에 사용한 이메일을 유지한다.
-    if (userId === undefined && email === undefined && expected.userId === undefined) return {email: expected.email};
-    if (!Number.isSafeInteger(userId) || userId <= 0 || typeof email !== 'string' || !email) throw sessionChanged();
+    if (userId === null) throw new ApiError('로그인이 필요해요.', 401);
     if (expected.userId !== undefined ? userId !== expected.userId : email.toLowerCase() !== expected.email.toLowerCase()) {
       throw sessionChanged();
     }
@@ -117,22 +115,24 @@ export function createVstockApi(client) {
     return data;
   }
 
-  function ownedOrder(data, session) {
-    if (session.userId !== undefined && data.userId !== session.userId) throw sessionChanged();
-    return toOrder(data);
+  function orderHeaders(session) {
+    if (!session?.userId) throw sessionChanged();
+    return {'X-Expected-User-Id': String(session.userId)};
   }
 
   async function createOrder({order: {stockId, side, quantity, price}, key}, session) {
+    if (typeof key !== 'string' || !key.trim()) throw new ApiError('주문 재시도 키를 확인하지 못했어요.');
     try {
       const data = await request('/orders', {
         method: 'POST', json: {stockId, type: side === 'sell' ? 'SELL' : 'BUY', quantity, price},
-        session, idempotencyKey: key,
+        session, headers: orderHeaders(session), idempotencyKey: key,
       });
-      if (!Number.isSafeInteger(data?.orderId)) throw orderResultUnknown();
-      return ownedOrder(data, session);
+      if (!Number.isSafeInteger(data?.orderId) || data.orderId <= 0 || data.userId !== session.userId) {
+        throw orderResultUnknown();
+      }
+      return toOrder(data);
     } catch (error) {
       if (error.code === 'USER_MISMATCH') throw sessionChanged();
-      if (error.status >= 500) throw orderResultUnknown();
       if (error.status === 409) throw new ApiError(side === 'sell' ? '매도 가능한 주식 수량이 부족해요.' : '주문 가능한 잔고가 부족해요.', 409);
       if (error.status === 404) throw new ApiError('종목 또는 회원 정보를 찾지 못했어요.', 404);
       throw error;
@@ -141,7 +141,11 @@ export function createVstockApi(client) {
 
   async function cancelOrder(orderId, session) {
     try {
-      return ownedOrder(await request(`/orders/${encodeURIComponent(orderId)}`, {method: 'DELETE', session}), session);
+      const data = await request(`/orders/${encodeURIComponent(orderId)}`, {
+        method: 'DELETE', session, headers: orderHeaders(session),
+      });
+      if (data?.userId !== session.userId) throw sessionChanged();
+      return toOrder(data);
     } catch (error) {
       if (error.code === 'USER_MISMATCH') throw sessionChanged();
       if (error.status === 409) throw new ApiError('이미 체결됐거나 취소된 주문이에요.', 409);
