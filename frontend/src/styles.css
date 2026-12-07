@@ -172,7 +172,8 @@ body:has(.auth-page){padding-bottom:0}.auth-page{min-height:100dvh;background:li
 /* Vstock: 서버 주문 내역 — 체결 목록 펼치기, 평균 체결가, 모바일 카드 배치 */
 .orders-table .order-row.expandable{cursor:pointer}
 .orders-table .order-row.expanded td{border-bottom-color:transparent}
-.orders-table .order-average{color:#8b95a1;font-size:11px}
+.orders-table .order-average,.orders-table .order-remaining{color:#8b95a1;font-size:11px}
+.orders-table .status-badge{white-space:nowrap}
 .orders-table .order-actions .text-button+.text-button{margin-left:2px}
 .order-toggle svg{transition:transform .16s ease}
 .order-row.expanded .order-toggle svg{transform:rotate(90deg)}
@@ -190,7 +191,7 @@ body:has(.auth-page){padding-bottom:0}.auth-page{min-height:100dvh;background:li
 @media(max-width:660px){
   .orders-table.data-table{min-width:0;white-space:normal}
   .orders-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-  .orders-table tbody tr.order-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px;padding:14px 17px;border-bottom:1px solid #f0f2f6}
+  .orders-table tbody tr.order-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:10px 12px;padding:14px 17px;border-bottom:1px solid #f0f2f6}
   .orders-table.data-table td,.orders-table.data-table td:first-child,.orders-table.data-table td:last-child{display:block;height:auto;padding:0;border:0;text-align:left;font-size:13px}
   .orders-table td:first-child{grid-column:1/3;min-width:0}
   .orders-table td.order-status{grid-column:3;grid-row:1;justify-self:end}

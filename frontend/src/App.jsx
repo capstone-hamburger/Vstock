@@ -75,7 +75,7 @@ function Market({session, onSessionLost, onLogout}) {
   const allFeed = useOrderFeed(loadAll, {onSessionLost: sessionLost});
   const refreshOrders = useCallback(options => { openFeed.feed.refresh(options); allFeed.feed.refresh(options); }, [openFeed.feed, allFeed.feed]);
   const ordersReady = openFeed.status !== 'unavailable' && allFeed.status !== 'unavailable';
-  useOrderPolling(stream, ordersReady && openFeed.loaded ? openFeed.orders.filter(isOpen).map(o => o.stockId) : [], refreshOrders);
+  useOrderPolling(stream, ordersReady && openFeed.loaded ? openFeed.orders.filter(isOpen).map(o => o.stockId) : [], refreshOrders, {enabled: ordersReady});
   const fetchTrades = useCallback(async orderId => {
     try { return await api.fetchOrderTrades(orderId, session); }
     catch (failure) { if (isSessionLost(failure)) sessionLost(failure); throw failure; }

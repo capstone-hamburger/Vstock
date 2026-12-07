@@ -82,7 +82,7 @@ test('진행 중인 요청이 있으면 끝난 뒤 한 번만 다시 보내고, 
   assert.deepEqual(ids(feed.state.orders), [2, 1]);
 });
 
-test('화면이 숨겨진 동안은 요청하지 않고 다시 보이면 한 번 받는다', async () => {
+test('화면이 숨겨진 동안은 요청하지 않고, 탭에 돌아오면 간격을 기다리지 않고 바로 받는다', async () => {
   const clock = fakeClock(), {load, calls} = deferredLoader();
   let hidden = false;
   const feed = createOrderFeed({load, ...clock, isPaused: () => hidden});
@@ -93,11 +93,15 @@ test('화면이 숨겨진 동안은 요청하지 않고 다시 보이면 한 번
   clock.advance(5000);
   feed.refresh(); feed.refresh({force: true});
   assert.equal(calls.length, 1);
+  assert.equal(clock.pending(), 0, '숨겨진 동안 예약도 하지 않는다');
   hidden = false;
+  clock.advance(100);
   feed.resume();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 2, '숨겨진 동안 바뀐 주문(다른 기기 주문 등)을 바로 받는다');
+  calls[1].resolve({orders: [], nextCursor: null});
+  await flush();
   feed.resume();
-  assert.equal(calls.length, 2, '놓친 재조회가 없으면 다시 보이기만으로는 요청하지 않는다');
+  assert.equal(calls.length, 3, '방금 받았어도 탭에 돌아오면 다시 받는다');
 });
 
 test('서버에 API가 없으면(404) 준비 중 상태가 되고, 세션 오류는 로그인 화면으로 넘긴다', async () => {

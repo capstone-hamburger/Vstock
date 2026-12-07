@@ -1,7 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {dailyStats} from './api/vstock.mjs';
 import {mergeCandle, seriesFromResponse} from './lib/chart.mjs';
-import {createOrderFeed, initialFeedState} from './lib/order-feed.mjs';
+import {createOrderFeed, initialFeedState, ORDER_IDLE_REFRESH_MS} from './lib/order-feed.mjs';
 
 /** 소켓이 다시 연결될 때마다 바뀌는 값. 끊긴 동안 놓친 변경을 REST로 다시 받는 데 쓴다. */
 export function useReconnectKey(stream) {
@@ -85,7 +85,7 @@ const pageHidden = () => typeof document !== 'undefined' && document.hidden;
 
 /**
  * 서버 주문 목록 한 갈래(order-feed.mjs). load가 바뀌면 새로 만든다.
- * 화면이 숨겨진 동안은 요청하지 않고, 다시 보이면 놓친 재조회를 한 번 한다.
+ * 화면이 숨겨진 동안은 요청하지 않고, 다시 보이면 바로 한 번 받는다.
  */
 export function useOrderFeed(load, {keep, onSessionLost} = {}) {
   const [state, setState] = useState(initialFeedState);
@@ -108,12 +108,18 @@ export function useOrderFeed(load, {keep, onSessionLost} = {}) {
 /**
  * 미체결 주문이 있는 종목의 현재가 메시지(체결이 일어났다는 신호)마다 refresh를 부른다.
  * 소켓이 다시 연결되면 끊긴 동안의 변경을 받기 위해 한 번 부른다. 간격 제한과 중복 합치기는 refresh가 한다.
+ * 미체결이 없어도 같은 회원이 다른 기기에서 낸 주문을 보이게 하려고, 화면이 보이는 동안 idleMs마다 부른다.
  */
-export function useOrderPolling(stream, stockIds, refresh) {
+export function useOrderPolling(stream, stockIds, refresh, {enabled = true, idleMs = ORDER_IDLE_REFRESH_MS} = {}) {
   const latest = useRef(refresh);
   latest.current = refresh;
   const ids = [...new Set(stockIds)].sort((a, b) => a - b).join(',');
   useEffect(() => stream?.onConnect(() => latest.current()), [stream]);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setInterval(() => { if (!pageHidden()) latest.current(); }, idleMs);
+    return () => clearInterval(timer);
+  }, [enabled, idleMs]);
   useEffect(() => {
     if (!stream || !ids) return;
     const stops = ids.split(',').map(Number).map(id => stream.subscribePrice(id, message => {

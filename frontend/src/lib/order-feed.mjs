@@ -3,10 +3,12 @@
 // - 첫 페이지 재조회는 이미 '더보기'로 불러온 오래된 주문을 유지한다.
 // - 재조회는 최소 간격(기본 2초)을 지키고, 진행 중이면 끝난 뒤 한 번만 다시 한다(중복 요청 합치기).
 // - force는 주문·취소 직후처럼 간격을 기다리지 않고 바로 다시 받을 때 쓴다.
-// - 화면이 숨겨진 동안(isPaused)에는 요청하지 않고, 다시 보이면(resume) 놓친 재조회를 한 번 한다.
+// - 화면이 숨겨진 동안(isPaused)에는 요청하지 않고, 다시 보이면(resume) 바로 한 번 받는다.
+// - 미체결이 없어도 다른 기기에서 낸 주문을 보이게 하려고, 화면이 보이는 동안 느린 주기(10초)로 재조회한다(useOrderPolling).
 // - 404는 서버에 아직 API가 없다는 뜻이라 'unavailable'로 둔다.
 
 export const ORDER_REFRESH_INTERVAL_MS = 2000;
+export const ORDER_IDLE_REFRESH_MS = 10000;
 
 export const initialFeedState = Object.freeze({
   status: 'loading', // loading | ready | unavailable | error
@@ -41,7 +43,7 @@ export function createOrderFeed({
   setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id),
 }) {
   let state = initialFeedState;
-  let running = false, inFlight = null, queued = null, timer = null, missed = false, lastStart = -Infinity;
+  let running = false, inFlight = null, queued = null, timer = null, lastStart = -Infinity;
 
   function set(patch) {
     state = {...state, ...patch};
@@ -70,7 +72,7 @@ export function createOrderFeed({
 
   function refresh({force = false} = {}) {
     if (!running) return Promise.resolve();
-    if (isPaused()) { missed = true; return Promise.resolve(); }
+    if (isPaused()) return Promise.resolve();
     if (inFlight) {
       // 진행 중인 응답은 이 요청을 부른 변경보다 먼저 시작됐을 수 있어 끝난 뒤 한 번 더 받는다.
       queued = {force: force || Boolean(queued?.force)};
@@ -117,10 +119,9 @@ export function createOrderFeed({
       if (timer !== null) { clearTimer(timer); timer = null; }
       queued = null;
     },
+    /** 탭에 다시 돌아왔을 때. 숨겨진 동안 다른 기기에서 바뀐 주문이 있을 수 있어 간격을 기다리지 않고 받는다. */
     resume() {
-      if (!missed) return Promise.resolve();
-      missed = false;
-      return refresh();
+      return refresh({force: true});
     },
     refresh, loadMore, apply,
   };

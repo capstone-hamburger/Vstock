@@ -61,7 +61,7 @@ export default function Orders({orders, history, stocks, onSelect, onCancel, dis
       <button className={tab === 'open' ? 'active' : ''} onClick={() => setTab('open')}>미체결 <span>{openCount}</span></button>
       <button className={tab === 'all' ? 'active' : ''} onClick={() => setTab('all')}>전체 주문 내역</button>
     </div>
-    {rows.length ? <div className="table-wrap"><table className="data-table orders-table"><thead><tr><th>종목</th><th>구분</th><th>주문 가격</th><th>주문 / 체결 수량</th><th>상태</th><th>관리</th></tr></thead><tbody>
+    {rows.length ? <div className="table-wrap"><table className="data-table orders-table"><thead><tr><th>종목</th><th>구분</th><th>주문 가격</th><th>주문 / 체결 / 잔량</th><th>상태</th><th>관리</th></tr></thead><tbody>
       {rows.map(order => {
         const stock = stocks.find(s => s.id === order.stockId), name = stock?.name || order.stockName || `종목 ${order.stockId}`;
         const isExpanded = Boolean(history) && expanded.has(order.id);
@@ -71,7 +71,8 @@ export default function Orders({orders, history, stocks, onSelect, onCancel, dis
             <td><button className="table-stock" onClick={() => onSelect(order.stockId)}><Emblem stock={stock ?? {name}} small/><span><b>{name}</b><small>주문 #{order.id}</small></span></button></td>
             <td data-label="구분" className={order.side === 'buy' ? 'up' : 'down'}>{order.side === 'buy' ? '매수' : '매도'}</td>
             <td data-label="주문 가격">{money(order.price)}<small className="order-lifetime">지정가 · 취소할 때까지</small></td>
-            <td data-label="주문 / 체결">{fmt(order.quantity)}주 <span className="muted">/ {fmt(order.filled)}주</span>
+            <td data-label="주문 / 체결 / 잔량">{fmt(order.quantity)}주 <span className="muted">/ {fmt(order.filled)}주</span>
+              <small className="order-remaining">잔량 {fmt(order.remaining)}주</small>
               {order.averagePrice != null && <small className="order-average">평균 {money(order.averagePrice)}</small>}</td>
             <td className="order-status"><span className={`status-badge ${isOpen(order) ? 'pending' : ''} ${order.status === 'REJECTED' ? 'rejected' : ''}`}>{orderStatus(order)}</span></td>
             <td className="order-actions">
