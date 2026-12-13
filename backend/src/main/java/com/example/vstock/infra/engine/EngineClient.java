@@ -114,6 +114,17 @@ public class EngineClient {
         }
     }
 
+    /** 새 요청만 막고 이미 전송한 요청의 응답은 계속 받는다. */
+    boolean updateToRecovering() {
+        synchronized (lock) {
+            if (state != State.READY) {
+                return false;
+            }
+            state = State.RECOVERING;
+            return true;
+        }
+    }
+
     /** 일반 요청. READY가 아니면 보내지 않고 {@link EngineUnavailableException}으로 실패한다. */
     public CompletableFuture<EngineResponse> send(EngineRequest request) {
         return send(request, false);

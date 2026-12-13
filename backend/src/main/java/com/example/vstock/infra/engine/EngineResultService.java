@@ -24,9 +24,12 @@ public class EngineResultService {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void updateEngineResultFailure(Long engineResultId, Throwable error) {
-        engineResultRepository.findByIdForUpdate(engineResultId).filter(result -> !result.isProcessed())
-                .ifPresent(result -> result.updateFailure(error.getClass().getSimpleName() + ": " + error.getMessage()));
+    public int updateEngineResultFailure(Long engineResultId, Throwable error) {
+        return engineResultRepository.findByIdForUpdate(engineResultId).filter(result -> !result.isProcessed())
+                .map(result -> {
+                    result.updateFailure(error.getClass().getSimpleName() + ": " + error.getMessage());
+                    return result.getAttempts();
+                }).orElse(0);
     }
 
     @Transactional(readOnly = true)

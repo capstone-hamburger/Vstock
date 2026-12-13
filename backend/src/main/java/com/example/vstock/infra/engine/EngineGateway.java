@@ -72,6 +72,14 @@ public class EngineGateway {
         return client.sendForRecovery(request);
     }
 
+    public void updateToRecovering(long stockId, long engineResultId) {
+        EngineClient client = clients.get(stockId);
+        if (client != null && client.updateToRecovering()) {
+            log.error("정산 재시도 한도 도달, 수동 재처리까지 주문 접수를 중단한다. stockId={} engineResultId={}",
+                    stockId, engineResultId);
+        }
+    }
+
     /** 결과를 알 수 없는 응답을 받았을 때처럼 상태를 다시 맞춰야 하면 연결을 끊는다. 다음 재연결 때 복구된다. */
     public void requestResync(long stockId, String reason) {
         EngineClient client = clients.get(stockId);
