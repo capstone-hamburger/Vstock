@@ -125,30 +125,20 @@ public class OrderCommandService {
         return orderRepository.save(order);
     }
 
-    /** 엔진 연동을 끈 상태의 취소. DB에서 바로 취소한다. */
+    /** DB 전용 주문만 즉시 취소하고 엔진 주문은 취소 응답까지 예약을 유지한다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public OrderResponse deleteOrder(Long userId, Long orderId) {
+    public Order deleteOrder(Long userId, Long orderId, boolean engineReady) {
         User user = findUserForUpdate(userId);
         Order order = orderRepository.findByOrderIdAndUser(orderId, user)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "주문을 찾을 수 없습니다."));
         try {
-            order.updateStatusToCanceled();
-        } catch (IllegalStateException e) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
-        }
-        return OrderResponse.from(order);
-    }
-
-    /**
-     * 본인 주문인지 확인하고 엔진 취소 대기({@code CANCELING})로 바꾼다. 상태와 예약은 엔진 결과가 올 때까지 그대로다.
-     */
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Order updateOrderToCanceling(Long userId, Long orderId) {
-        User user = findUserForUpdate(userId);
-        Order order = orderRepository.findByOrderIdAndUser(orderId, user)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "주문을 찾을 수 없습니다."));
-        try {
-            order.updateEngineSyncToCanceling();
+            if (order.getEngineSyncStatus() == null) {
+                order.updateStatusToCanceled();
+            } else if (!engineReady) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "체결 엔진에 연결되지 않았습니다.");
+            } else {
+                order.updateEngineSyncToCanceling();
+            }
         } catch (IllegalStateException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
         }

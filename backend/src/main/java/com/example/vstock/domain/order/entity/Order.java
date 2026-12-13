@@ -123,6 +123,9 @@ public class Order extends BaseTimeEntity {
     }
 
     public void updateStatusToCanceled() {
+        if (engineSyncStatus != null) {
+            throw new IllegalStateException("엔진 관리 주문은 엔진 취소 결과가 필요합니다.");
+        }
         if (status != OrderStatus.PENDING || quantity <= filledQuantity) {
             throw new IllegalStateException("취소 가능한 미체결 주문이 없습니다.");
         }

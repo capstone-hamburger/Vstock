@@ -93,7 +93,10 @@ public class OrderEngineService {
     public CompletableFuture<Void> updateOrderCancellation(Long userId, Long orderId) {
         long stockId = commandService.findOwnedOrderStockId(userId, orderId);
         synchronized (dispatchLock(stockId)) {
-            Order order = commandService.updateOrderToCanceling(userId, orderId);
+            Order order = commandService.deleteOrder(userId, orderId, gateway.isReady(stockId));
+            if (order.getEngineSyncStatus() == null) {
+                return CompletableFuture.completedFuture(null);
+            }
             return dispatch(toCancelRequest(order), orderId, EngineRequestType.CANCEL, false);
         }
     }
