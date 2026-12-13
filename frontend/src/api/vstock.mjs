@@ -208,7 +208,6 @@ export function createVstockApi(client) {
       return toOrder(data);
     } catch (error) {
       if (error.code === 'USER_MISMATCH') throw sessionChanged();
-      if (error.status === 409) throw new ApiError('이미 체결됐거나 취소된 주문이에요.', 409);
       if (error.status === 404) throw new ApiError('주문을 찾지 못했어요.', 404);
       throw error;
     }

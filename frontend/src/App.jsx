@@ -11,7 +11,7 @@ import Portfolio from './pages/Portfolio.jsx';
 import Competitions from './pages/Competitions.jsx';
 import News from './pages/News.jsx';
 import {fmt, money, kst} from './lib/format.mjs';
-import {canCancel, isOpen, loadPendingOrder, savePendingOrder, upsertOrder} from './lib/orders.mjs';
+import {cancelResultMessage, canCancel, isOpen, loadPendingOrder, savePendingOrder, upsertOrder} from './lib/orders.mjs';
 import {findCancelTarget, isSessionLost, verifyCancellation} from './lib/order-feed.mjs';
 import {createSessionSync, randomId} from './lib/session.mjs';
 
@@ -114,7 +114,8 @@ function Market({session, onSessionLost, onLogout}) {
       openFeed.feed.apply(order); allFeed.feed.apply(order);
       refreshOrders({force: true});
       if (intent) rememberIntent(null);
-      setModal(null); notify(success(order));
+      setModal(null);
+      notify(success(order), intent || order.status === 'CANCELED' ? 'success' : 'info');
     } catch (failure) {
       if (!isCurrentSession(session)) return;
       if (intent && failure.code === 'ORDER_RESULT_UNKNOWN') return;
@@ -136,7 +137,7 @@ function Market({session, onSessionLost, onLogout}) {
   const cancelOrder = order => run(async () => {
     if (history) await verifyCancellation(order, loadAll);
     return api.cancelOrder(order.id, session);
-  }, () => `주문 #${order.id}을 취소했어요.`);
+  }, cancelResultMessage);
 
   const stock = stocks?.find(s => s.id === stockId);
   const content = stocksError ? <section className="panel"><Empty title="시장 데이터를 불러오지 못했어요.">{stocksError}</Empty></section>
