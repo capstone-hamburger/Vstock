@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {appendPage, createOrderFeed, mergeFirstPage} from '../src/lib/order-feed.mjs';
+import {appendPage, createOrderFeed, findCancelTarget, mergeFirstPage, verifyCancellation} from '../src/lib/order-feed.mjs';
 import {ApiError} from '../src/api/client.mjs';
 
 const o = (id, status = 'PENDING') => ({id, status, quantity: 1, filled: 0, remaining: status === 'PENDING' ? 1 : 0});
@@ -30,6 +30,132 @@ function deferredLoader() {
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function pagedLoader(orders) {
+  const calls = [];
+  const load = async ({cursor, size = 20}) => {
+    calls.push({cursor, size});
+    const rows = orders.filter(order => cursor == null || order.id < cursor);
+    return {orders: rows.slice(0, size), nextCursor: rows.length > size ? rows[size - 1].id : null};
+  };
+  return {load, calls};
+}
+
+test('탭을 떠난 동안 주문 21건이 추가되면 새 커서로 더보기해 중간 주문도 받는다', async () => {
+  const orders = [o(2), o(1)];
+  const {load} = pagedLoader(orders);
+  const feed = createOrderFeed({load});
+  await feed.start();
+  for (let id = 3; id <= 23; id++) orders.unshift(o(id));
+  await feed.resume();
+  assert.equal(feed.state.nextCursor, 4);
+  await feed.loadMore();
+  assert.deepEqual(ids(feed.state.orders), ids(orders));
+});
+
+test('첫 페이지 밖 주문의 잔량·평균가·취소 가능 여부를 갱신하고 종결 후에는 추가 요청을 멈춘다', async () => {
+  const orders = Array.from({length: 21}, (_, i) => o(21 - i));
+  const {load, calls} = pagedLoader(orders);
+  const feed = createOrderFeed({load});
+  await feed.start();
+  await feed.loadMore();
+  orders[20] = {...o(1), quantity: 5, filled: 2, remaining: 3, averagePrice: 1000, cancelable: false};
+  await feed.resume();
+  assert.deepEqual(feed.state.orders.at(-1), orders[20]);
+  orders[20] = {...o(1, 'COMPLETE'), quantity: 5, filled: 5, averagePrice: 1100, cancelable: false};
+  await feed.resume();
+  assert.deepEqual(feed.state.orders.at(-1), orders[20]);
+  const count = calls.length;
+  await feed.resume();
+  assert.equal(calls.length, count + 1);
+});
+
+test('미체결이 여러 구간에 걸쳐도 한 번에 최대 100건씩 한 구간만 추가 조회한다', async () => {
+  const orders = Array.from({length: 121}, (_, i) => o(121 - i));
+  const {load, calls} = pagedLoader(orders);
+  const feed = createOrderFeed({load});
+  await feed.start();
+  while (feed.state.nextCursor != null) await feed.loadMore();
+  calls.length = 0;
+  await feed.resume();
+  orders.pop();
+  await feed.resume();
+  assert.deepEqual(calls, [{cursor: null, size: 20}, {cursor: 102, size: 100}, {cursor: null, size: 20}, {cursor: 2, size: 1}]);
+  assert.deepEqual(ids(feed.state.orders), ids(orders));
+});
+
+test('미체결에서 사라진 주문은 전체에 남아 있어도 취소 확인창에서 사용하지 않는다', () => {
+  const open = {loaded: true, orders: [o(4)], nextCursor: null};
+  const all = {orders: [o(2)]};
+  assert.equal(findCancelTarget(2, open, all), undefined);
+  assert.equal(findCancelTarget(2, {...open, nextCursor: 4}, all), all.orders[0], '아직 조회하지 않은 범위');
+});
+
+test('취소 확인 시 대상 주문을 다시 받아 누락·종결·취소 불가·잔량 변경을 차단한다', async () => {
+  const order = {...o(3), quantity: 2, remaining: 2};
+  const {load, calls} = pagedLoader([o(4), order]);
+  await verifyCancellation(order, load);
+  assert.deepEqual(calls, [{cursor: 4, size: 1}]);
+  for (const latest of [o(2), o(3, 'COMPLETE'), {...order, cancelable: false}]) {
+    await assert.rejects(verifyCancellation(order, pagedLoader([latest]).load), /취소할 수 없어요/);
+  }
+  await assert.rejects(verifyCancellation(order, pagedLoader([o(3)]).load), /잔량/);
+});
+
+test('재조회 전 커서의 더보기 응답이 늦게 와도 끝난 미체결 주문을 되살리지 않는다', async () => {
+  const {load, calls} = deferredLoader();
+  const feed = createOrderFeed({load});
+  const start = feed.start();
+  calls[0].resolve({orders: [o(4), o(3)], nextCursor: 3});
+  await start;
+  const more = feed.loadMore();
+  const refresh = feed.resume();
+  calls[2].resolve({orders: [o(4)], nextCursor: null});
+  await refresh;
+  calls[1].resolve({orders: [o(2), o(1)], nextCursor: null});
+  await more;
+  assert.deepEqual(ids(feed.state.orders), [4]);
+  assert.equal(feed.state.nextCursor, null);
+  assert.equal(feed.state.loadingMore, false);
+});
+
+test('응답이 뒤집혀도 다음 페이지가 남아 있으면 더보기를 새 커서로 한 번 다시 시도한다', async () => {
+  const {load, calls} = deferredLoader();
+  const feed = createOrderFeed({load});
+  const start = feed.start();
+  calls[0].resolve({orders: [o(4), o(3)], nextCursor: 3});
+  await start;
+  const more = feed.loadMore();
+  const refresh = feed.resume();
+  calls[2].resolve({orders: [o(7), o(6)], nextCursor: 6});
+  await refresh;
+  calls[1].resolve({orders: [o(2), o(1)], nextCursor: null});
+  await flush();
+  assert.deepEqual(calls[3].query, {cursor: 6});
+  calls[3].resolve({orders: [o(5), o(4)], nextCursor: 4});
+  await more;
+  assert.deepEqual(ids(feed.state.orders), [7, 6, 5, 4]);
+  assert.equal(feed.state.nextCursor, 4);
+  assert.equal(feed.state.loadingMore, false);
+});
+
+test('빈 목록도 재조회 실패 시 오류를 표시하고 복구되면 지운다', async () => {
+  const {load, calls} = deferredLoader();
+  const feed = createOrderFeed({load});
+  const start = feed.start();
+  calls[0].resolve({orders: [], nextCursor: null});
+  await start;
+  const refresh = feed.resume();
+  calls[1].reject(new Error('갱신 실패'));
+  await refresh;
+  assert.equal(feed.state.status, 'error');
+  assert.equal(feed.state.error, '갱신 실패');
+  const retry = feed.resume();
+  calls[2].resolve({orders: [], nextCursor: null});
+  await retry;
+  assert.equal(feed.state.status, 'ready');
+  assert.equal(feed.state.error, '');
+});
 
 test('첫 페이지 재조회는 더보기로 불러온 오래된 주문과 커서를 유지한다', () => {
   const current = {loaded: true, orders: [o(5), o(4), o(3), o(2), o(1)], nextCursor: null};

@@ -12,7 +12,7 @@ import Competitions from './pages/Competitions.jsx';
 import News from './pages/News.jsx';
 import {fmt, money, kst} from './lib/format.mjs';
 import {canCancel, isOpen, loadPendingOrder, savePendingOrder, upsertOrder} from './lib/orders.mjs';
-import {isSessionLost} from './lib/order-feed.mjs';
+import {findCancelTarget, isSessionLost, verifyCancellation} from './lib/order-feed.mjs';
 import {createSessionSync, randomId} from './lib/session.mjs';
 
 const sessionSync = createSessionSync(window);
@@ -69,8 +69,8 @@ function Market({session, onSessionLost, onLogout}) {
   const sessionLost = useCallback(failure => {
     sessionLostRef.current(failure.status === 401 ? '세션이 만료됐어요. 다시 로그인해 주세요.' : failure.message);
   }, []);
-  const loadOpen = useCallback(({cursor}) => api.fetchMyOrders({status: 'PENDING', cursor, size: 100}, session), [session]);
-  const loadAll = useCallback(({cursor}) => api.fetchMyOrders({cursor}, session), [session]);
+  const loadOpen = useCallback(({cursor, size = 100}) => api.fetchMyOrders({status: 'PENDING', cursor, size}, session), [session]);
+  const loadAll = useCallback(query => api.fetchMyOrders(query, session), [session]);
   const openFeed = useOrderFeed(loadOpen, {keep: isOpen, onSessionLost: sessionLost});
   const allFeed = useOrderFeed(loadAll, {onSessionLost: sessionLost});
   const refreshOrders = useCallback(options => { openFeed.feed.refresh(options); allFeed.feed.refresh(options); }, [openFeed.feed, allFeed.feed]);
@@ -133,7 +133,10 @@ function Market({session, onSessionLost, onLogout}) {
     return run(() => api.createOrder(intent, session),
       created => `${stockName(created.stockId)} ${created.side === 'buy' ? '매수' : '매도'} ${fmt(created.quantity)}주 주문을 접수했어요. (#${created.id})`, intent);
   }
-  const cancelOrder = order => run(() => api.cancelOrder(order.id, session), () => `주문 #${order.id}을 취소했어요.`);
+  const cancelOrder = order => run(async () => {
+    if (history) await verifyCancellation(order, loadAll);
+    return api.cancelOrder(order.id, session);
+  }, () => `주문 #${order.id}을 취소했어요.`);
 
   const stock = stocks?.find(s => s.id === stockId);
   const content = stocksError ? <section className="panel"><Empty title="시장 데이터를 불러오지 못했어요.">{stocksError}</Empty></section>
@@ -151,7 +154,8 @@ function Market({session, onSessionLost, onLogout}) {
   const modalStock = modal?.order && stocks?.find(s => s.id === modal.order.stockId);
   // 확인창이 열린 동안 재조회로 바뀐 잔량·취소 가능 여부를 반영한다.
   const cancelTarget = modal?.type === 'cancel'
-    ? (history ? [...openFeed.orders, ...allFeed.orders] : localOrders).find(o => o.id === modal.order.id) ?? modal.order : null;
+    ? history ? findCancelTarget(modal.order.id, openFeed, allFeed) : localOrders.find(o => o.id === modal.order.id)
+    : null;
   return <>
     <a className="skip-link" href="#view">본문으로 바로가기</a>
     <div className="app-shell">
@@ -195,6 +199,7 @@ function Market({session, onSessionLost, onLogout}) {
           </button>
         </div>
       </>}
+      {modal.type === 'cancel' && !cancelTarget && <div className="modal-body" role="alert">미체결 목록에서 주문을 확인할 수 없어요. 창을 닫고 주문 상태를 다시 확인해 주세요.</div>}
       {modal.type === 'cancel' && cancelTarget && <><div className="modal-body">
         <p className="modal-lead">{stockName(cancelTarget.stockId, cancelTarget.stockName)} 남은 {fmt(cancelTarget.remaining)}주 주문을 취소할까요?</p>
         <p className="muted">{canCancel(cancelTarget) ? '이미 체결된 거래는 유지되고, 남은 주문만 취소돼요.' : isOpen(cancelTarget) ? '주문을 시장에 반영하는 중이라 지금은 취소할 수 없어요. 잠시 후 다시 시도해 주세요.' : '이미 체결됐거나 종료된 주문이에요.'}</p>
