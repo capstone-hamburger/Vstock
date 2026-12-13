@@ -35,6 +35,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -304,6 +305,19 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     }
 
     @Test
+    void 엔진을_켜도_기존_DB_주문은_엔진에_보내지_않고_취소한다() {
+        long seller = createUser(0, 5, 9_000L);
+        long orderId = commandService.createOrder(seller,
+                new CreateOrderRequest(STOCK_ID, OrderType.SELL, 5, 10_000L), false).getOrderId();
+        int messages = engine.receivedMessages().size();
+
+        assertThat(orderService.deleteOrder(seller, orderId).getStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(order(orderId).getEngineSyncStatus()).isNull();
+        assertThat(engine.receivedMessages()).hasSize(messages);
+        assertThat(sell(seller, 5, 10_000L).getStatus()).isEqualTo(OrderStatus.PENDING);
+    }
+
+    @Test
     void 엔진에_연결되지_않으면_주문과_취소를_받지_않고_보내지_못한_주문은_예약을_푼다() {
         long user = createUser(100_000L, 0, 0);
         long resting = buy(user, 1, 10_000L).getOrderId();
@@ -372,7 +386,7 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
         assertThatThrownBy(() -> buy(nextBuyer, 10, 100L)).isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThatThrownBy(() -> orderService.deleteOrder(buyer, buyId)).isInstanceOf(ResponseStatusException.class)
-                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     @Test
@@ -482,7 +496,7 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     void 취소_성공_수량이_DB_잔량과_다르면_예약을_유지한다() {
         long buyer = createUser(1_000L, 0, 0);
         long buyId = buy(buyer, 10, 100L).getOrderId();
-        commandService.updateOrderToCanceling(buyer, buyId);
+        commandService.deleteOrder(buyer, buyId, true);
         String payload = """
                 {"event":"CANCEL_RESULT","orderId":%d,"stockId":%d,"success":true,
                  "canceledQuantity":4,"failureReason":"NONE"}
@@ -565,6 +579,50 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
                 .hasSize(1);
         assertThat(trades()).hasSize(1);
         assertThat(balance(buyer)).isZero();
+    }
+
+    @Test
+    void 선두_정산이_20회_실패하면_수동_재처리와_재연결까지_접수를_막는다() {
+        long buyer = createUser(1_000L, 0, 0);
+        long seller = createUser(0, 5, 90L);
+        long sellId = sell(seller, 5, 100L).getOrderId();
+        doThrow(new IllegalStateException("정산 실패"))
+                .when(settlementService).updateOrdersByEngineResult(org.mockito.ArgumentMatchers.any());
+        long buyId = buy(buyer, 2, 100L).getOrderId();
+
+        for (int i = 1; i < 20; i++) {
+            engineService.retryEngineResults();
+        }
+        EngineResult first = engineResultService.findFirstUnprocessed(STOCK_ID).orElseThrow();
+        assertThat(first.getAttempts()).isEqualTo(20);
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        int messages = engine.receivedMessages().size();
+        assertThatThrownBy(() -> buy(buyer, 1, 100L)).isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        CreateOrderRequest request = new CreateOrderRequest(STOCK_ID, OrderType.BUY, 1, 100L);
+        assertThat(orderService.createIdempotentOrder(buyer, request, "blocked").failureStatus()).isEqualTo(503);
+        assertThatThrownBy(() -> orderService.deleteOrder(seller, sellId)).isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(gateway.send(OrderEngineService.toCancelRequest(order(sellId)), false, new CompletableFuture<>()))
+                .isFalse();
+        assertThat(engine.receivedMessages()).hasSize(messages);
+        assertThat(order(sellId).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.SYNCED);
+
+        doCallRealMethod().when(settlementService).updateOrdersByEngineResult(org.mockito.ArgumentMatchers.any());
+        engine.disconnectAll();
+        gateway.connectAll();
+        engineService.retryEngineResults();
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(engineResultService.findFirstUnprocessed(STOCK_ID).orElseThrow().getAttempts()).isEqualTo(20);
+        assertThat(trades()).isEmpty();
+
+        assertThat(settlementService.updateOrdersByEngineResult(first.getEngineResultId())).isFalse();
+        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.COMPLETE);
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        engine.disconnectAll();
+        awaitReady();
+        assertThat(buy(buyer, 3, 100L).getStatus()).isEqualTo(OrderStatus.COMPLETE);
+        assertThat(holdingQuantity(buyer)).isEqualTo(5);
     }
 
     @Test

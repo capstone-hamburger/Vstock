@@ -94,6 +94,15 @@ class OrderTest {
     }
 
     @Test
+    void 엔진_관리_주문은_로컬에서_취소할_수_없다() {
+        Order order = Order.ofUser(user, stock, OrderType.SELL, 1, 10_000L);
+        order.updateEngineSyncToSynced();
+
+        assertThatThrownBy(order::updateStatusToCanceled).isInstanceOf(IllegalStateException.class);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+    }
+
+    @Test
     void 이미_취소된_주문은_다시_취소할_수_없다() {
         Order order = Order.ofUser(user, stock, OrderType.BUY, 1, 10_000L);
         order.updateStatusToCanceled();

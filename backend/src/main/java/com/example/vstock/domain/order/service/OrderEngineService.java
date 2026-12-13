@@ -93,7 +93,10 @@ public class OrderEngineService {
     public CompletableFuture<Void> updateOrderCancellation(Long userId, Long orderId) {
         long stockId = commandService.findOwnedOrderStockId(userId, orderId);
         synchronized (dispatchLock(stockId)) {
-            Order order = commandService.updateOrderToCanceling(userId, orderId);
+            Order order = commandService.deleteOrder(userId, orderId, gateway.isReady(stockId));
+            if (order.getEngineSyncStatus() == null) {
+                return CompletableFuture.completedFuture(null);
+            }
             return dispatch(toCancelRequest(order), orderId, EngineRequestType.CANCEL, false);
         }
     }
@@ -159,9 +162,11 @@ public class OrderEngineService {
             }
             return true;
         } catch (RuntimeException e) {
-            log.error("엔진 응답 반영 실패, 다시 시도한다. engineResultId={}", engineResultId, e);
+            log.error("엔진 응답 반영 실패. engineResultId={}", engineResultId, e);
             try {
-                engineResultService.updateEngineResultFailure(engineResultId, e);
+                if (engineResultService.updateEngineResultFailure(engineResultId, e) >= MAX_ATTEMPTS) {
+                    gateway.updateToRecovering(stockId, engineResultId);
+                }
             } catch (RuntimeException recordError) {
                 log.error("실패 기록도 저장하지 못했다. engineResultId={}", engineResultId, recordError);
             }
@@ -187,7 +192,11 @@ public class OrderEngineService {
         }
         EngineResult first;
         while ((first = engineResultService.findFirstUnprocessed(stockId).orElse(null)) != null) {
-            if (first.getAttempts() >= MAX_ATTEMPTS || !applyEngineResult(stockId, first.getEngineResultId())) {
+            if (first.getAttempts() >= MAX_ATTEMPTS) {
+                gateway.updateToRecovering(stockId, first.getEngineResultId());
+                return false;
+            }
+            if (!applyEngineResult(stockId, first.getEngineResultId())) {
                 return false;
             }
         }
@@ -221,6 +230,11 @@ public class OrderEngineService {
             throw new EngineRecoveryRequiredException("DB와 엔진의 주문·체결 내역 대조가 필요합니다.");
         }
         if (!drained) {
+            EngineResult first = engineResultService.findFirstUnprocessed(stockId).orElse(null);
+            if (first != null && first.getAttempts() >= MAX_ATTEMPTS) {
+                throw new EngineRecoveryRequiredException("정산 재시도 한도 도달, 수동 재처리가 필요합니다. engineResultId="
+                        + first.getEngineResultId());
+            }
             throw new IllegalStateException("미처리 엔진 응답이 남았습니다.");
         }
 

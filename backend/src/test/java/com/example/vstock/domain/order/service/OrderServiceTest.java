@@ -1,8 +1,11 @@
 package com.example.vstock.domain.order.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.example.vstock.domain.order.dto.CreateOrderRequest;
+import com.example.vstock.domain.order.entity.EngineSyncStatus;
+import com.example.vstock.domain.order.entity.Order;
 import com.example.vstock.domain.order.entity.OrderStatus;
 import com.example.vstock.domain.order.entity.OrderType;
 import com.example.vstock.domain.order.repository.OrderRepository;
@@ -57,6 +60,26 @@ class OrderServiceTest {
                 em.remove(em.find(Stock.class, fixture.stockId()));
             }
         });
+    }
+
+    @Test
+    void 엔진을_끄고_재기동해도_엔진에_접수된_매도_주문의_예약을_유지한다() {
+        Fixture fixture = createFixture();
+        long orderId = transactions.execute(status -> {
+            Order order = Order.ofUser(em.find(User.class, fixture.userId()), em.find(Stock.class, fixture.stockId()),
+                    OrderType.SELL, 10, 10_000L);
+            order.updateEngineSyncToSynced();
+            em.persist(order);
+            return order.getOrderId();
+        });
+
+        assertThatThrownBy(() -> orderService.deleteOrder(fixture.userId(), orderId))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        Order order = orderRepository.findById(orderId).orElseThrow();
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(order.getEngineSyncStatus()).isEqualTo(EngineSyncStatus.SYNCED);
+        assertThat(createOrder(fixture, OrderType.SELL)).isEqualTo(409);
     }
 
     @ParameterizedTest

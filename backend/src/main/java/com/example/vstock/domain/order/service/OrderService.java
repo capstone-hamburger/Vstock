@@ -108,9 +108,6 @@ public class OrderService {
     }
 
     public OrderResponse deleteOrder(Long userId, Long orderId) {
-        if (!gateway.isEnabled()) {
-            return commandService.deleteOrder(userId, orderId);
-        }
         awaitEngine(engineService.updateOrderCancellation(userId, orderId), orderId);
         return commandService.findOrder(orderId);
     }
