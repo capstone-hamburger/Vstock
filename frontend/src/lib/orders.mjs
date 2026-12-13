@@ -2,6 +2,13 @@
 
 export const isOpen = order => order.status === 'PENDING' && order.remaining > 0;
 
+export function cancelResultMessage({id, status}) {
+  if (status === 'CANCELED') return `주문 #${id} · 취소 완료`;
+  if (status === 'PENDING') return `주문 #${id} · 취소 요청 접수, 확인 중`;
+  if (status === 'COMPLETE') return `주문 #${id} · 이미 체결 완료`;
+  return `주문 #${id} · 취소 결과를 확인하지 못했어요.`;
+}
+
 export function orderStatus(order) {
   if (isOpen(order)) return order.filled > 0 ? '부분 체결' : '미체결';
   if (order.status === 'COMPLETE' || order.filled >= order.quantity) return '체결 완료';

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createApiClient} from '../src/api/client.mjs';
 import {createVstockApi, dailyStats, toOrder, toStock} from '../src/api/vstock.mjs';
-import {loadPendingOrder, savePendingOrder} from '../src/lib/orders.mjs';
+import {cancelResultMessage, loadPendingOrder, savePendingOrder} from '../src/lib/orders.mjs';
 import {createSessionSync, randomId} from '../src/lib/session.mjs';
 
 const account = {userId: 1, email: 'a@b.c'};
@@ -59,6 +59,38 @@ test('같은 회원의 주문 취소는 403 후 CSRF 토큰을 한 번 갱신한
   ]), [['t1', '1'], ['t2', '1']]);
   assert.equal(order.status, 'CANCELED');
   assert.equal(order.side, 'sell');
+});
+
+test('주문 취소 200은 응답 상태가 CANCELED일 때만 취소 완료로 안내한다', async () => {
+  for (const [status, message] of [
+    ['CANCELED', '취소 완료'],
+    ['PENDING', '취소 요청 접수, 확인 중'],
+    ['COMPLETE', '이미 체결 완료'],
+    ['UNKNOWN', '취소 결과를 확인하지 못했어요.'],
+  ]) {
+    const {fetcher} = fakeServer({
+      'GET /auth/csrf': () => csrf('t', account),
+      'DELETE /orders/7': () => ({body: {...placedOrder, status, filledQuantity: status === 'COMPLETE' ? 3 : 1}}),
+    });
+    const api = createVstockApi(createApiClient({fetcher}));
+    assert.equal(cancelResultMessage(await api.cancelOrder(7, account)), `주문 #7 · ${message}`);
+  }
+});
+
+test('주문 취소 409와 503은 서버 안내를 유지하고 메시지가 없으면 중립적으로 안내한다', async () => {
+  for (const [status, message, expected] of [
+    [409, '엔진 접수 또는 취소 처리가 아직 끝나지 않은 주문입니다.'],
+    [503, '체결 엔진에 연결되지 않았습니다.'],
+    [409, undefined, '지금 처리할 수 없는 요청이에요.'],
+    [503, undefined, '요청을 처리하지 못했어요. (503)'],
+  ]) {
+    const {fetcher} = fakeServer({
+      'GET /auth/csrf': () => csrf('t', account),
+      'DELETE /orders/7': () => ({status, body: {message}}),
+    });
+    const api = createVstockApi(createApiClient({fetcher}));
+    await assert.rejects(api.cancelOrder(7, account), {status, message: expected ?? message});
+  }
 });
 
 test('다른 탭이 계정을 바꿔 403이 오면 갱신된 회원으로 주문을 다시 보내지 않는다', async () => {
