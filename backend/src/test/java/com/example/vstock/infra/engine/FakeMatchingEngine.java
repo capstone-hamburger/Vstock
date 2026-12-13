@@ -4,10 +4,12 @@ import java.net.ConnectException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -87,6 +89,10 @@ public class FakeMatchingEngine implements EngineTransport.Factory {
         return order == null || order.status != Status.OPEN ? 0 : (int) order.remaining;
     }
 
+    public synchronized void updateLastPrice(Long price) {
+        state.lastPrice = price;
+    }
+
     // ---- 처리 ----
 
     private synchronized String handle(String text) {
@@ -97,8 +103,18 @@ public class FakeMatchingEngine implements EngineTransport.Factory {
             case "CANCEL_ORDER" -> cancel(req);
             case "GET_CURRENT_PRICE" -> json(map("event", "CURRENT_PRICE", "stockId", req.get("stockId").longValue(),
                     "price", state.lastPrice));
+            case "SUBSCRIBE_ORDER_BOOK" -> json(map("event", "ORDER_BOOK_SNAPSHOT",
+                    "stockId", req.get("stockId").longValue(), "bids", levels(state.bids, Comparator.reverseOrder()),
+                    "asks", levels(state.asks, Comparator.naturalOrder())));
             default -> json(map("event", "ERROR", "code", "INVALID_ORDER", "message", "unsupported"));
         };
+    }
+
+    private List<Map<String, Object>> levels(List<EngineOrder> orders, Comparator<Long> direction) {
+        Map<Long, Long> quantities = new TreeMap<>(direction);
+        orders.forEach(order -> quantities.merge(order.price, order.remaining, Long::sum));
+        return quantities.entrySet().stream().limit(5)
+                .map(level -> map("price", level.getKey(), "quantity", level.getValue())).toList();
     }
 
     private String submit(JsonNode req, String type) {
@@ -273,6 +289,10 @@ public class FakeMatchingEngine implements EngineTransport.Factory {
                     : reply;
             delivery.execute(() -> {
                 if (open) {
+                    if (text.contains("SUBSCRIBE_ORDER_BOOK")) {
+                        listener.onMessage(json(map("event", "ORDER_BOOK_SUBSCRIBED",
+                                "stockId", mapper.readTree(text).get("stockId").longValue())));
+                    }
                     listener.onMessage(toSend);
                 }
             });
@@ -283,6 +303,7 @@ public class FakeMatchingEngine implements EngineTransport.Factory {
         public void close() {
             open = false;
             connections.remove(this);
+            delivery.shutdown();
         }
 
         void closeFromServer() {

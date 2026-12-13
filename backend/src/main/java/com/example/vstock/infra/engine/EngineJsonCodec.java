@@ -5,6 +5,7 @@ import com.example.vstock.infra.engine.dto.EngineCancelResult;
 import com.example.vstock.infra.engine.dto.EngineCurrentPrice;
 import com.example.vstock.infra.engine.dto.EngineCurrentPriceRequest;
 import com.example.vstock.infra.engine.dto.EngineErrorReply;
+import com.example.vstock.infra.engine.dto.EngineOrderBook;
 import com.example.vstock.infra.engine.dto.EngineOrderRequest;
 import com.example.vstock.infra.engine.dto.EngineOrderResult;
 import com.example.vstock.infra.engine.dto.EngineReply;
@@ -83,10 +84,38 @@ public class EngineJsonCodec {
                     integer(root, "canceledQuantity"), string(root, "failureReason")));
             case "ERROR" -> Optional.of(new EngineErrorReply(string(root, "code"), optionalString(root, "message")));
             case "CURRENT_PRICE" -> Optional.of(new EngineCurrentPrice(integer(root, "stockId"),
-                    root.get("price") == null || root.get("price").isNull() ? null : integer(root, "price")));
+                    root.path("price").isNull() ? null : integer(root, "price")));
             case "ORDER_BOOK_SNAPSHOT", "ORDER_BOOK_SUBSCRIBED", "ORDER_BOOK_UNSUBSCRIBED" -> Optional.empty();
             default -> throw new EngineProtocolException("알 수 없는 엔진 이벤트: " + event);
         };
+    }
+
+    Optional<EngineOrderBook> findOrderBook(String text, long stockId) {
+        JsonNode root = mapper.readTree(text);
+        if (integer(root, "stockId") != stockId) {
+            throw new EngineProtocolException("호가 종목 불일치 stockId=" + stockId);
+        }
+        return switch (string(root, "event")) {
+            case "ORDER_BOOK_SUBSCRIBED" -> Optional.empty();
+            case "ORDER_BOOK_SNAPSHOT" -> Optional.of(new EngineOrderBook(
+                    levels(root.path("bids")), levels(root.path("asks"))));
+            default -> throw new EngineProtocolException("호가 구독 실패 stockId=" + stockId);
+        };
+    }
+
+    private Map<Long, Long> levels(JsonNode levels) {
+        if (!levels.isArray() || levels.size() > 5) {
+            throw new EngineProtocolException("호가 배열 오류");
+        }
+        Map<Long, Long> result = new LinkedHashMap<>();
+        for (JsonNode level : levels) {
+            long price = integer(level, "price");
+            long quantity = integer(level, "quantity");
+            if (price <= 0 || quantity <= 0 || result.put(price, quantity) != null) {
+                throw new EngineProtocolException("호가 가격 또는 잔량 오류");
+            }
+        }
+        return result;
     }
 
     private List<EngineTrade> trades(JsonNode root) {

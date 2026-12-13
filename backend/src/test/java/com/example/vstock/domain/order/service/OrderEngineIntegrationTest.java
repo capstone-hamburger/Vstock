@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 
 import com.example.vstock.domain.bot.entity.Bot;
@@ -29,6 +30,7 @@ import com.example.vstock.infra.engine.dto.EngineResponse;
 import com.example.vstock.infra.engine.entity.EngineRequestType;
 import com.example.vstock.infra.engine.entity.EngineResult;
 import com.example.vstock.support.EngineIntegrationSupport;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -51,6 +53,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
@@ -72,6 +75,9 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
 
     @Autowired
     private FakeMatchingEngine engine;
+
+    @MockitoSpyBean
+    private Clock clock;
 
     @MockitoSpyBean
     private OrderCommandService commandService;
@@ -376,7 +382,10 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
         await("수동 확인 표시", () -> order(buyId).getEngineSyncStatus()
                 == EngineSyncStatus.RECONCILE_REQUIRED, Duration.ofSeconds(5));
 
+        ReflectionTestUtils.setField(gateway, "recoveryStockId", STOCK_ID);
+        gateway.connectAll();
         assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(order(buyId).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.RECONCILE_REQUIRED);
         assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.PENDING);
         assertThat(engine.restingQuantity(sellId)).isZero();
         assertThat(engine.receivedMessages()).filteredOn(message -> message.contains("\"orderId\":" + sellId + ","))
@@ -582,17 +591,11 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     }
 
     @Test
-    void 선두_정산이_20회_실패하면_수동_재처리와_재연결까지_접수를_막는다() {
+    void 선두_정산이_20회_실패하면_접수를_막고_백오프_뒤_자동_복구한다() {
         long buyer = createUser(1_000L, 0, 0);
         long seller = createUser(0, 5, 90L);
         long sellId = sell(seller, 5, 100L).getOrderId();
-        doThrow(new IllegalStateException("정산 실패"))
-                .when(settlementService).updateOrdersByEngineResult(org.mockito.ArgumentMatchers.any());
-        long buyId = buy(buyer, 2, 100L).getOrderId();
-
-        for (int i = 1; i < 20; i++) {
-            engineService.retryEngineResults();
-        }
+        long buyId = createBlockedBuy(buyer);
         EngineResult first = engineResultService.findFirstUnprocessed(STOCK_ID).orElseThrow();
         assertThat(first.getAttempts()).isEqualTo(20);
         assertThat(gateway.isReady(STOCK_ID)).isFalse();
@@ -608,21 +611,109 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
         assertThat(engine.receivedMessages()).hasSize(messages);
         assertThat(order(sellId).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.SYNCED);
 
-        doCallRealMethod().when(settlementService).updateOrdersByEngineResult(org.mockito.ArgumentMatchers.any());
-        engine.disconnectAll();
-        gateway.connectAll();
         engineService.retryEngineResults();
         assertThat(gateway.isReady(STOCK_ID)).isFalse();
         assertThat(engineResultService.findFirstUnprocessed(STOCK_ID).orElseThrow().getAttempts()).isEqualTo(20);
         assertThat(trades()).isEmpty();
 
+        doReturn(clock.instant().plusSeconds(31)).when(clock).instant();
+        awaitReady();
+        assertThat(engineResultService.findFirstUnprocessed(STOCK_ID)).isEmpty();
         assertThat(settlementService.updateOrdersByEngineResult(first.getEngineResultId())).isFalse();
         assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.COMPLETE);
+        assertThat(engine.restingQuantity(sellId)).isEqualTo(3);
+        assertThat(trades()).hasSize(1);
+        assertThat(balance(buyer)).isEqualTo(800L);
+        assertThat(holdingQuantity(seller)).isEqualTo(3);
+        assertThat(buy(buyer, 3, 100L).getStatus()).isEqualTo(OrderStatus.COMPLETE);
+        assertThat(holdingQuantity(buyer)).isEqualTo(5);
+        assertThat(balance(seller)).isEqualTo(500L);
+        assertThat(trades()).hasSize(2);
+    }
+
+    private long createBlockedBuy(long buyer) {
+        doThrow(new IllegalStateException("정산 실패"))
+                .when(settlementService).updateOrdersByEngineResult(org.mockito.ArgumentMatchers.any());
+        long buyId = buy(buyer, 2, 100L).getOrderId();
+        for (int i = 1; i < 20; i++) {
+            engineService.retryEngineResults();
+        }
+        doCallRealMethod().when(settlementService).updateOrdersByEngineResult(org.mockito.ArgumentMatchers.any());
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        return buyId;
+    }
+
+    @Test
+    void 정산_한도_도달_후_엔진도_재시작하면_시작_옵션으로_정산한_뒤_잔량만_복원한다() {
+        long buyer = createUser(1_000L, 0, 0);
+        long seller = createUser(0, 5, 90L);
+        long sellId = sell(seller, 5, 100L).getOrderId();
+        createBlockedBuy(buyer);
+        engine.setAvailable(false);
+        engine.restart();
+        ReflectionTestUtils.setField(gateway, "recoveryStockId", STOCK_ID);
+        engine.setAvailable(true);
+        awaitReady();
+        assertThat(engine.restingQuantity(sellId)).isEqualTo(3);
+        assertThat(order(sellId).getFilledQuantity()).isEqualTo(2);
+        assertThat(trades()).hasSize(1);
+        assertThat(balance(buyer)).isEqualTo(800L);
+        assertThat(buy(buyer, 3, 100L).getStatus()).isEqualTo(OrderStatus.COMPLETE);
+        assertThat(balance(seller)).isEqualTo(500L);
+        assertThat(holdingQuantity(buyer)).isEqualTo(5);
+    }
+
+    @Test
+    void 시작_옵션은_한도에_걸린_정산을_한번만_즉시_재시도하고_현재가가_다르면_열지_않는다() {
+        long buyer = createUser(1_000L, 0, 0);
+        long seller = createUser(0, 5, 90L);
+        sell(seller, 5, 100L);
+        createBlockedBuy(buyer);
+        engine.disconnectAll();
+        gateway.connectAll();
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(trades()).isEmpty();
+
+        engine.updateLastPrice(101L);
+        ReflectionTestUtils.setField(gateway, "recoveryStockId", STOCK_ID);
+        gateway.connectAll();
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(trades()).hasSize(1);
+        assertThat(balance(buyer)).isEqualTo(800L);
+        engine.updateLastPrice(100L);
+        gateway.connectAll();
         assertThat(gateway.isReady(STOCK_ID)).isFalse();
         engine.disconnectAll();
         awaitReady();
-        assertThat(buy(buyer, 3, 100L).getStatus()).isEqualTo(OrderStatus.COMPLETE);
-        assertThat(holdingQuantity(buyer)).isEqualTo(5);
+        assertThat(trades()).hasSize(1);
+        assertThat(balance(seller)).isEqualTo(200L);
+    }
+
+    @Test
+    void 빈_호가창에서_재적재_주문이_중복이면_잔량이_확인될_때까지_차단한다() {
+        long buyer = createUser(1_000L, 0, 0);
+        long orderId = buy(buyer, 3, 100L).getOrderId();
+        gateway.sendForRecovery(OrderEngineService.toCancelRequest(order(orderId))).join();
+        engine.disconnectAll();
+        gateway.connectAll();
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(order(orderId).getEngineSyncStatus()).isEqualTo(EngineSyncStatus.RECONCILE_REQUIRED);
+        assertThat(order(orderId).getRemainingQuantity()).isEqualTo(3);
+        assertThat(trades()).isEmpty();
+    }
+
+    @Test
+    void 엔진의_미체결_잔량이_DB와_다르면_재접수하지_않고_차단한다() {
+        long buyer = createUser(1_000L, 0, 0);
+        long first = buy(buyer, 3, 100L).getOrderId();
+        buy(buyer, 2, 100L);
+        gateway.sendForRecovery(OrderEngineService.toCancelRequest(order(first))).join();
+        engine.disconnectAll();
+        gateway.connectAll();
+        assertThat(gateway.isReady(STOCK_ID)).isFalse();
+        assertThat(order(first).getRemainingQuantity()).isEqualTo(3);
+        assertThat(engine.restingQuantity(first)).isZero();
+        assertThat(trades()).isEmpty();
     }
 
     @Test

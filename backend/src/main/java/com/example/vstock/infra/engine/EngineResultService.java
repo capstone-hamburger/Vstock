@@ -36,4 +36,8 @@ public class EngineResultService {
     public Optional<EngineResult> findFirstUnprocessed(Long stockId) {
         return engineResultRepository.findFirstByStockIdAndProcessedFalseOrderByEngineResultIdAsc(stockId);
     }
+
+    public Long findLastTradePrice(long stockId) {
+        return engineResultRepository.findLastTradePrice(stockId);
+    }
 }

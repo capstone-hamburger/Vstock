@@ -3,6 +3,7 @@ package com.example.vstock.domain.order.service;
 import com.example.vstock.domain.order.entity.EngineSyncStatus;
 import com.example.vstock.domain.order.entity.Order;
 import com.example.vstock.domain.order.entity.OrderStatus;
+import com.example.vstock.domain.order.entity.OrderType;
 import com.example.vstock.domain.order.repository.OrderRepository;
 import com.example.vstock.infra.engine.EngineConnectedEvent;
 import com.example.vstock.infra.engine.EngineGateway;
@@ -13,14 +14,17 @@ import com.example.vstock.infra.engine.EngineTraderId;
 import com.example.vstock.infra.engine.dto.EngineCancelRequest;
 import com.example.vstock.infra.engine.dto.EngineCurrentPrice;
 import com.example.vstock.infra.engine.dto.EngineCurrentPriceRequest;
+import com.example.vstock.infra.engine.dto.EngineOrderBook;
 import com.example.vstock.infra.engine.dto.EngineOrderRequest;
 import com.example.vstock.infra.engine.dto.EngineRequest;
 import com.example.vstock.infra.engine.dto.EngineResponse;
 import com.example.vstock.infra.engine.entity.EngineRequestType;
 import com.example.vstock.infra.engine.entity.EngineResult;
 import jakarta.annotation.PreDestroy;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -181,18 +185,19 @@ public class OrderEngineService {
             return;
         }
         var retries = properties.endpoints().keySet().stream()
-                .map(stockId -> CompletableFuture.supplyAsync(() -> drainEngineResults(stockId), executor(stockId)))
+                .filter(gateway::isReady)
+                .map(stockId -> CompletableFuture.supplyAsync(() -> drainEngineResults(stockId, false), executor(stockId)))
                 .toArray(CompletableFuture[]::new);
         CompletableFuture.allOf(retries).join();
     }
 
-    private boolean drainEngineResults(long stockId) {
+    private boolean drainEngineResults(long stockId, boolean retry) {
         if (isReconciliationRequired(stockId)) {
             return false;
         }
         EngineResult first;
         while ((first = engineResultService.findFirstUnprocessed(stockId).orElse(null)) != null) {
-            if (first.getAttempts() >= MAX_ATTEMPTS) {
+            if (!retry && first.getAttempts() >= MAX_ATTEMPTS) {
                 gateway.updateToRecovering(stockId, first.getEngineResultId());
                 return false;
             }
@@ -219,31 +224,84 @@ public class OrderEngineService {
     private void recoverStock(EngineConnectedEvent event) {
         long stockId = event.stockId();
         log.info("엔진 복구 시작 stockId={} session={}", stockId, event.engineSessionId());
-        EngineResponse priceResponse = await(gateway.sendForRecovery(new EngineCurrentPriceRequest(stockId)));
-        if (!(priceResponse.reply() instanceof EngineCurrentPrice)) {
-            throw new IllegalStateException("엔진이 이 종목을 맡지 않습니다. stockId=" + stockId
-                    + ", reply=" + priceResponse.reply());
-        }
-
-        boolean drained = await(CompletableFuture.supplyAsync(() -> drainEngineResults(stockId), executor(stockId)));
+        // 같은 연결의 선행 주문 응답이 모두 정산 큐에 들어온 뒤 수신함을 비운다.
+        Long price = findEnginePrice(stockId);
+        boolean drained = await(CompletableFuture.supplyAsync(
+                () -> drainEngineResults(stockId, event.retry()), executor(stockId)));
         if (isReconciliationRequired(stockId) || (drained && commandService.updateUnconfirmedOrders(stockId))) {
-            throw new EngineRecoveryRequiredException("DB와 엔진의 주문·체결 내역 대조가 필요합니다.");
+            throw new EngineRecoveryRequiredException("RECONCILE_REQUIRED 주문의 체결·취소 결과 확인 필요");
         }
         if (!drained) {
             EngineResult first = engineResultService.findFirstUnprocessed(stockId).orElse(null);
             if (first != null && first.getAttempts() >= MAX_ATTEMPTS) {
-                throw new EngineRecoveryRequiredException("정산 재시도 한도 도달, 수동 재처리가 필요합니다. engineResultId="
+                throw new EngineRecoveryRequiredException("정산 실패, 30초 후 재시도. engineResultId="
                         + first.getEngineResultId());
             }
             throw new IllegalStateException("미처리 엔진 응답이 남았습니다.");
         }
 
-        List<Order> open = orderRepository.findAllForEngineRecovery(stockId, OrderStatus.PENDING,
-                List.of(EngineSyncStatus.SYNCED, EngineSyncStatus.QUEUED));
-        for (Order order : open) {
-            await(submitOrder(order.getOrderId(), order.getEngineSyncStatus(), true));
+        List<Order> open = findOpenOrders(stockId, EngineSyncStatus.SYNCED);
+        EngineOrderBook book = await(gateway.findOrderBook(stockId));
+        boolean emptyEngine = event.initialRecovery() && price == null && book.bids().isEmpty() && book.asks().isEmpty();
+        if (emptyEngine) {
+            for (Order order : open) {
+                await(submitOrder(order.getOrderId(), EngineSyncStatus.SYNCED, true));
+            }
+        } else {
+            verifyEngineState(stockId, price, book, open);
         }
-        log.info("엔진 복구: 주문 {}건 확인 stockId={}", open.size(), stockId);
+        List<Order> queued = findOpenOrders(stockId, EngineSyncStatus.QUEUED);
+        for (Order order : queued) {
+            await(submitOrder(order.getOrderId(), EngineSyncStatus.QUEUED, true));
+        }
+        if ((emptyEngine && !open.isEmpty()) || !queued.isEmpty()) {
+            verifyEngineState(stockId, findEnginePrice(stockId), await(gateway.findOrderBook(stockId)),
+                    findOpenOrders(stockId, EngineSyncStatus.SYNCED));
+        }
+        if (engineResultService.findFirstUnprocessed(stockId).isPresent()
+                || commandService.updateUnconfirmedOrders(stockId)) {
+            throw new EngineRecoveryRequiredException("복구 뒤 미처리 응답 또는 미확정 주문이 남았습니다.");
+        }
+        log.info("엔진 복구: 미체결 {}건, 전송 대기 {}건 확인 stockId={}", open.size(), queued.size(), stockId);
+    }
+
+    private Long findEnginePrice(long stockId) {
+        EngineResponse response = await(gateway.sendForRecovery(new EngineCurrentPriceRequest(stockId)));
+        if (response.reply() instanceof EngineCurrentPrice price && price.stockId() == stockId) {
+            return price.price();
+        }
+        throw new EngineRecoveryRequiredException("현재가 응답 종목 불일치: " + response.reply());
+    }
+
+    private List<Order> findOpenOrders(long stockId, EngineSyncStatus status) {
+        return orderRepository.findAllForEngineRecovery(stockId, OrderStatus.PENDING, List.of(status));
+    }
+
+    private void verifyEngineState(long stockId, Long price, EngineOrderBook book, List<Order> open) {
+        if (price != null) {
+            Long lastPrice = engineResultService.findLastTradePrice(stockId);
+            if (!price.equals(lastPrice)) {
+                throw new EngineRecoveryRequiredException("현재가 불일치 engine=" + price + " db=" + lastPrice);
+            }
+        }
+        EngineOrderBook expected = new EngineOrderBook(levels(open, OrderType.BUY), levels(open, OrderType.SELL));
+        if (!book.equals(expected)) {
+            throw new EngineRecoveryRequiredException("미체결 잔량 불일치 engine=" + book + " db=" + expected);
+        }
+    }
+
+    private Map<Long, Long> levels(List<Order> open, OrderType type) {
+        TreeMap<Long, Long> levels = new TreeMap<>(type == OrderType.BUY
+                ? Comparator.<Long>reverseOrder() : Comparator.naturalOrder());
+        for (Order order : open) {
+            if (order.getType() == type) {
+                levels.merge(order.getPrice(), (long) order.getRemainingQuantity(), Math::addExact);
+                if (levels.size() > 5) {
+                    levels.pollLastEntry();
+                }
+            }
+        }
+        return levels;
     }
 
     private <T> T await(CompletableFuture<T> future) {
@@ -253,6 +311,9 @@ public class OrderEngineService {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("복구 중단", e);
         } catch (ExecutionException | TimeoutException e) {
+            if (unwrap(e) instanceof EngineRecoveryRequiredException blocked) {
+                throw blocked;
+            }
             throw new IllegalStateException("복구 요청 실패: " + unwrap(e).getMessage(), unwrap(e));
         }
     }

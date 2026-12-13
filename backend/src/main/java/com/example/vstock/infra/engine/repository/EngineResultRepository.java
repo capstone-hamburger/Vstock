@@ -16,6 +16,15 @@ public interface EngineResultRepository extends JpaRepository<EngineResult, Long
 
     Optional<EngineResult> findFirstByStockIdAndProcessedFalseOrderByEngineResultIdAsc(Long stockId);
 
+    /** 봇 체결이 trades에서 정리된 뒤에도 수신 순서상 마지막 체결가를 확인한다. */
+    @Query(value = """
+            select cast(json_extract(payload, '$.trades[last].price') as signed)
+            from engine_results
+            where stock_id = :stockId and processed = true and json_length(payload, '$.trades') > 0
+            order by engine_result_id desc limit 1
+            """, nativeQuery = true)
+    Long findLastTradePrice(@Param("stockId") Long stockId);
+
     @Query("""
             select count(r) > 0 from EngineResult r
             where r.stockId = :stockId and r.processed = false and r.engineResultId < :id

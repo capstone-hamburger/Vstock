@@ -1,5 +1,7 @@
 package com.example.vstock.infra.engine;
 
+import com.example.vstock.infra.engine.dto.EngineCurrentPrice;
+import com.example.vstock.infra.engine.dto.EngineOrderBook;
 import com.example.vstock.infra.engine.dto.EngineOrderResult;
 import com.example.vstock.infra.engine.dto.EngineReply;
 import com.example.vstock.infra.engine.dto.EngineRequest;
@@ -45,6 +47,7 @@ public class EngineClient {
     private String sessionId;
     private State state = State.DISCONNECTED;
     private long lastTradeId;
+    private boolean initialRecovery;
 
     public EngineClient(long stockId, URI uri, EngineTransport.Factory transportFactory, EngineJsonCodec codec,
                         EngineProperties properties) {
@@ -100,17 +103,27 @@ public class EngineClient {
             transport = candidate;
             sessionId = newSession;
             state = State.RECOVERING;
+            initialRecovery = true;
             lastTradeId = 0;
         }
         log.info("엔진 연결 stockId={} uri={} session={}", stockId, uri, newSession);
         return Optional.of(newSession);
     }
 
-    public void markReady() {
+    boolean isInitialRecovery() {
+        synchronized (lock) {
+            return initialRecovery;
+        }
+    }
+
+    public boolean markReady() {
         synchronized (lock) {
             if (state == State.RECOVERING) {
                 state = State.READY;
+                initialRecovery = false;
+                return true;
             }
+            return false;
         }
     }
 
@@ -123,6 +136,31 @@ public class EngineClient {
             state = State.RECOVERING;
             return true;
         }
+    }
+
+    /** 주문 응답 대기열과 분리된 연결에서 새 스냅샷 하나만 받는다. */
+    CompletableFuture<EngineOrderBook> findOrderBook() {
+        EngineTransport subscription = transportFactory.create();
+        CompletableFuture<EngineOrderBook> snapshot = new CompletableFuture<>();
+        return subscription.connect(uri, properties.connectTimeout(), new EngineTransport.Listener() {
+            @Override
+            public void onMessage(String text) {
+                try {
+                    codec.findOrderBook(text, stockId).ifPresent(snapshot::complete);
+                } catch (RuntimeException e) {
+                    snapshot.completeExceptionally(e);
+                }
+            }
+
+            @Override
+            public void onClosed(Throwable error) {
+                snapshot.completeExceptionally(new IllegalStateException("호가 구독 연결 종료", error));
+            }
+        }).thenCompose(ignored -> subscription.send(
+                "{\"type\":\"SUBSCRIBE_ORDER_BOOK\",\"stockId\":" + stockId + "}"))
+                .thenCompose(ignored -> snapshot)
+                .orTimeout(properties.staleTimeout().toMillis(), TimeUnit.MILLISECONDS)
+                .whenComplete((book, error) -> subscription.close());
     }
 
     /** 일반 요청. READY가 아니면 보내지 않고 {@link EngineUnavailableException}으로 실패한다. */
@@ -222,6 +260,10 @@ public class EngineClient {
             }
             if (reply.get() instanceof EngineOrderResult result) {
                 checkTradeSequence(result);
+            }
+            if (reply.get() instanceof EngineCurrentPrice price && price.price() == null && lastTradeId != 0) {
+                item.future().completeExceptionally(new EngineRecoveryRequiredException("체결 이후 현재가 누락"));
+                return;
             }
             item.future().complete(new EngineResponse(sessionId, reply.get(), text));
         }

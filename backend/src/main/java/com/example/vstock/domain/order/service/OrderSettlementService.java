@@ -111,10 +111,8 @@ public class OrderSettlementService {
 
         if (!result.accepted()) {
             if (EngineOrderResult.DUPLICATE_ORDER_ID.equals(result.rejectionReason())) {
-                if (order.getEngineSyncStatus() == EngineSyncStatus.REPLAYING) {
-                    order.updateEngineSyncToSynced();
-                    return false;
-                }
+                // 빈 호가창에만 재적재하므로 중복 ID는 이미 취소·체결된 주문일 수 있다.
+                log.error("엔진 주문 ID 중복, 잔량 확인 필요 orderId={}", order.getOrderId());
                 order.updateEngineSyncToReconcileRequired();
                 return true;
             }
