@@ -200,11 +200,9 @@ class OrderControllerTest {
     @Test
     void 부분체결_평균가는_체결수량으로_가중평균하고_원_단위로_반올림한다() throws Exception {
         Order pending = persistBuyOrder(stock);
-        pending.updateEngineSyncToSynced();
         pending.applyFill(4);
         Order canceled = Order.ofUser(user, stock, OrderType.SELL, 10, 9_998L);
         em.persist(canceled);
-        canceled.updateEngineSyncToSynced();
         canceled.applyFill(4);
         canceled.updateStatusToCanceled();
         Order queued = persistBuyOrder(stock);
@@ -217,7 +215,7 @@ class OrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders[0].averageFilledPrice").value(nullValue()))
                 .andExpect(jsonPath("$.orders[0].remainingQuantity").value(10))
-                .andExpect(jsonPath("$.orders[0].cancelable").value(true))
+                .andExpect(jsonPath("$.orders[0].cancelable").value(false))
                 .andExpect(jsonPath("$.orders[1].averageFilledPrice").value(10_000))
                 .andExpect(jsonPath("$.orders[1].remainingQuantity").value(0))
                 .andExpect(jsonPath("$.orders[1].cancelable").value(false))

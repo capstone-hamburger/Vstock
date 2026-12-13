@@ -71,19 +71,27 @@ public class OrderService {
             long averagePrice = totals.amount().divide(totals.quantity(), 0, RoundingMode.HALF_UP).longValueExact();
             averagePrices.put(totals.orderId(), averagePrice);
         }
-        boolean engineEnabled = gateway.isEnabled();
+        Map<Long, Boolean> readyStocks = new HashMap<>();
         List<OrderSummaryResponse> orders = page.stream()
                 .map(order -> OrderSummaryResponse.from(order, averagePrices.get(order.getOrderId()),
-                        isCancelable(order, engineEnabled)))
+                        isCancelable(order, readyStocks)))
                 .toList();
         Long nextCursor = hasMore ? orderIds.getLast() : null;
         return new FindOrderListResponse(orders, nextCursor);
     }
 
-    // deleteOrder와 같은 조건이다. 엔진을 끄면 DB에서 바로 취소하고, 켜면 엔진 접수가 끝난(SYNCED) 주문만 취소할 수 있다.
-    private static boolean isCancelable(Order order, boolean engineEnabled) {
-        return order.getStatus() == OrderStatus.PENDING && order.getRemainingQuantity() > 0
-                && (!engineEnabled || order.getEngineSyncStatus() == EngineSyncStatus.SYNCED);
+    // deleteOrder와 같은 조건이다. DB 전용 주문은 엔진 설정과 상관없이 DB에서 바로 취소하고, 엔진 관리 주문은
+    // 엔진 접수가 끝났고(SYNCED) 해당 종목 엔진 연결이 준비됐을 때만 취소할 수 있다. 종목 준비 여부는 종목별로 한 번만 묻는다.
+    private boolean isCancelable(Order order, Map<Long, Boolean> readyStocks) {
+        if (order.getStatus() != OrderStatus.PENDING || order.getRemainingQuantity() <= 0) {
+            return false;
+        }
+        EngineSyncStatus sync = order.getEngineSyncStatus();
+        if (sync == null) {
+            return true;
+        }
+        return sync == EngineSyncStatus.SYNCED
+                && readyStocks.computeIfAbsent(order.getStock().getStockId(), gateway::isReady);
     }
 
     @Transactional(readOnly = true)
