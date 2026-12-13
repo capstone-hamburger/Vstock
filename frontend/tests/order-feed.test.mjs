@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {appendPage, createOrderFeed, findCancelTarget, mergeFirstPage, verifyCancellation} from '../src/lib/order-feed.mjs';
 import {ApiError} from '../src/api/client.mjs';
+import {isOpen} from '../src/lib/orders.mjs';
 
 const o = (id, status = 'PENDING') => ({id, status, quantity: 1, filled: 0, remaining: status === 'PENDING' ? 1 : 0});
 const ids = list => list.map(order => order.id);
@@ -269,6 +270,29 @@ test('더보기는 커서로 다음 페이지를 받고, 주문·취소 응답�
   assert.deepEqual(ids(feed.state.orders), [10, 9, 8, 7]);
   feed.apply(o(8, 'CANCELED'));
   assert.deepEqual(ids(feed.state.orders), [10, 9, 7], '미체결 목록에서는 끝난 주문을 뺀다');
+});
+
+test('취소 응답이 PENDING(확인 중)이면 미체결 목록에 남기고, 재조회에서 CANCELED가 되면 반영한다', async () => {
+  const server = [o(6), o(5)];
+  const load = status => async ({cursor}) => {
+    const rows = server.filter(order => (status == null || order.status === status) && (cursor == null || order.id < cursor));
+    return {orders: rows, nextCursor: null};
+  };
+  const open = createOrderFeed({load: load('PENDING'), keep: isOpen});
+  const all = createOrderFeed({load: load()});
+  await open.start(); await all.start();
+
+  // 취소 요청은 접수됐지만 엔진 결과가 아직 없어 서버가 PENDING을 돌려준 경우
+  const accepted = o(5);
+  open.apply(accepted); all.apply(accepted);
+  await open.refresh({force: true}); await all.refresh({force: true});
+  assert.deepEqual(ids(open.state.orders), [6, 5], '확인 중인 주문은 미체결 목록에 남는다');
+  assert.equal(all.state.orders.find(order => order.id === 5).status, 'PENDING');
+
+  server[1] = o(5, 'CANCELED');
+  await open.refresh({force: true}); await all.refresh({force: true});
+  assert.deepEqual(ids(open.state.orders), [6], '취소가 확정되면 미체결 목록에서 빠진다');
+  assert.equal(all.state.orders.find(order => order.id === 5).status, 'CANCELED');
 });
 
 test('멈춘 뒤 도착한 응답과 예약은 버린다', async () => {
