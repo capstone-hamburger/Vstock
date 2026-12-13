@@ -6,6 +6,7 @@ import com.example.vstock.domain.order.dto.FindTradeListResponse;
 import com.example.vstock.domain.order.dto.OrderResponse;
 import com.example.vstock.domain.order.dto.OrderSummaryResponse;
 import com.example.vstock.domain.order.dto.TradeResponse;
+import com.example.vstock.domain.order.entity.EngineSyncStatus;
 import com.example.vstock.domain.order.entity.Order;
 import com.example.vstock.domain.order.entity.OrderStatus;
 import com.example.vstock.domain.order.repository.OrderRepository;
@@ -70,11 +71,19 @@ public class OrderService {
             long averagePrice = totals.amount().divide(totals.quantity(), 0, RoundingMode.HALF_UP).longValueExact();
             averagePrices.put(totals.orderId(), averagePrice);
         }
+        boolean engineEnabled = gateway.isEnabled();
         List<OrderSummaryResponse> orders = page.stream()
-                .map(order -> OrderSummaryResponse.from(order, averagePrices.get(order.getOrderId())))
+                .map(order -> OrderSummaryResponse.from(order, averagePrices.get(order.getOrderId()),
+                        isCancelable(order, engineEnabled)))
                 .toList();
         Long nextCursor = hasMore ? orderIds.getLast() : null;
         return new FindOrderListResponse(orders, nextCursor);
+    }
+
+    // deleteOrder와 같은 조건이다. 엔진을 끄면 DB에서 바로 취소하고, 켜면 엔진 접수가 끝난(SYNCED) 주문만 취소할 수 있다.
+    private static boolean isCancelable(Order order, boolean engineEnabled) {
+        return order.getStatus() == OrderStatus.PENDING && order.getRemainingQuantity() > 0
+                && (!engineEnabled || order.getEngineSyncStatus() == EngineSyncStatus.SYNCED);
     }
 
     @Transactional(readOnly = true)

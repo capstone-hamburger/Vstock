@@ -217,7 +217,7 @@ class OrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders[0].averageFilledPrice").value(nullValue()))
                 .andExpect(jsonPath("$.orders[0].remainingQuantity").value(10))
-                .andExpect(jsonPath("$.orders[0].cancelable").value(false))
+                .andExpect(jsonPath("$.orders[0].cancelable").value(true))
                 .andExpect(jsonPath("$.orders[1].averageFilledPrice").value(10_000))
                 .andExpect(jsonPath("$.orders[1].remainingQuantity").value(0))
                 .andExpect(jsonPath("$.orders[1].cancelable").value(false))
