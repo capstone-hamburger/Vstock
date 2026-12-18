@@ -1,0 +1,78 @@
+// 차트 데이터 처리. 봉의 time은 서버와 같이 봉 시작 시각(epoch 초)이다.
+import {kst} from './format.mjs';
+
+/** 서버 CandleInterval과 같은 간격. [코드, 버튼 이름, 봉 길이(초, 월봉은 근사)] */
+export const chartPeriods = [['1m', '1분'], ['10m', '10분'], ['1h', '1시간'], ['1d', '일'], ['1M', '월']];
+const intradaySeconds = {'1m': 60, '10m': 600, '1h': 3600};
+
+export const periodLabel = period => chartPeriods.find(([key]) => key === period)?.[1] || period;
+
+function validCandle(candle) {
+  return candle && Number.isSafeInteger(candle.time)
+    && ['open', 'high', 'low', 'close'].every(key => Number.isSafeInteger(candle[key]) && candle[key] > 0)
+    && Number.isSafeInteger(candle.volume) && candle.volume >= 0
+    && candle.high >= Math.max(candle.open, candle.close) && candle.low <= Math.min(candle.open, candle.close);
+}
+
+/**
+ * REST 스냅샷 이후의 소켓 봉을 합친다. 같은 time의 봉은 통째로 교체한다.
+ * 서버 규칙: REST 응답의 seq보다 작거나 같은 seq의 소켓 메시지는 이미 반영된 값이라 버린다.
+ * @returns {{candles, seq}} 바뀐 것이 없으면 입력과 같은 객체를 돌려준다.
+ */
+export function mergeCandle(series, candle, limit = 1000) {
+  if (!validCandle(candle) || !Number.isSafeInteger(candle.seq) || candle.seq <= series.seq) return series;
+  const candles = series.candles.filter(c => c.time !== candle.time);
+  candles.push(candle);
+  candles.sort((a, b) => a.time - b.time);
+  return {candles: candles.slice(-limit), seq: candle.seq};
+}
+
+/** REST 응답 → 차트 시리즈. seq는 응답 안 봉들의 최대 seq(진행 중 봉만 0보다 크다). */
+export function seriesFromResponse(response) {
+  const candles = response.candles.filter(validCandle);
+  return {candles, seq: candles.reduce((max, c) => Math.max(max, c.seq || 0), 0)};
+}
+
+/** 1분봉을 더 긴 간격으로 합친다. 발표용 가상 데이터처럼 1분봉만 있을 때 쓴다. */
+export function aggregateCandles(minuteCandles, period) {
+  const result = new Map();
+  for (const candle of minuteCandles.filter(validCandle).sort((a, b) => a.time - b.time)) {
+    const time = bucketStart(candle.time, period);
+    const previous = result.get(time);
+    if (!previous) result.set(time, {...candle, time});
+    else {
+      previous.high = Math.max(previous.high, candle.high);
+      previous.low = Math.min(previous.low, candle.low);
+      previous.close = candle.close;
+      previous.volume += candle.volume;
+    }
+  }
+  return [...result.values()];
+}
+
+/** KST 기준 봉 시작 시각(epoch 초). */
+export function bucketStart(epochSeconds, period) {
+  if (intradaySeconds[period]) return Math.floor(epochSeconds / intradaySeconds[period]) * intradaySeconds[period];
+  const offset = 9 * 3600;
+  const local = new Date((epochSeconds + offset) * 1000);
+  const start = period === '1M'
+    ? Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1)
+    : Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+  return start / 1000 - offset;
+}
+
+/** 축·툴팁 표시용 시각. full=true면 날짜까지, 'axis'면 날짜가 바뀌는 차트의 축 표기. */
+export function chartTime(candle, period, full = false) {
+  const {date, time} = kst(candle.time * 1000);
+  const dotted = date.replaceAll('-', '.');
+  if (intradaySeconds[period]) {
+    const hm = time.slice(0, 5);
+    if (full === 'axis') return `${dotted.slice(5)} ${hm}`;
+    return full ? `${dotted} ${hm}` : hm;
+  }
+  if (period === '1M') return dotted.slice(0, 7);
+  return full === true ? dotted : dotted.slice(2);
+}
+
+/** 차트 데이터가 여러 날짜에 걸쳐 있는지. 축 표기 형식을 고를 때 쓴다. */
+export const spansDays = candles => candles.length > 1 && kst(candles[0].time * 1000).date !== kst(candles.at(-1).time * 1000).date;
