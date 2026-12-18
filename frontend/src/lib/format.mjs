@@ -17,3 +17,9 @@ export function kst(epochMillis) {
   const parts = Object.fromEntries(kstParts.formatToParts(new Date(epochMillis)).map(p => [p.type, p.value]));
   return {date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}:${parts.second}`};
 }
+
+/** 서버의 LocalDateTime 문자열(KST, 예: 2026-12-08T09:01:02.120) → 'MM.DD HH:MM:SS'. 형식이 다르면 그대로 둔다. */
+export function serverDateTime(value) {
+  const match = /^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})/.exec(value ?? '');
+  return match ? `${match[1]}.${match[2]} ${match[3]}` : String(value ?? '');
+}

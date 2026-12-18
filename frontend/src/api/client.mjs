@@ -3,6 +3,7 @@
 // GET /auth/csrf에서 보안 토큰과 서버가 확인한 회원 정보를 받는다.
 // 로그인·로그아웃하면 서버가 세션과 토큰을 바꾸므로 그 뒤에는 토큰을 다시 받아야 한다(clearCsrf).
 // 403의 CSRF 재시도는 주문을 요청한 회원과 갱신된 세션이 같을 때만 허용한다.
+// session을 넘긴 조회(GET)도 같은 토큰으로 회원을 확인하고, 응답이 온 뒤 다른 탭에서 계정이 바뀌었으면 버린다.
 
 export class ApiError extends Error {
   constructor(message, status = 0, code) {
@@ -46,7 +47,7 @@ export function createApiClient({fetcher = (...args) => fetch(...args), timeoutM
     const {method = 'GET', json, form, headers: extraHeaders, retryCsrf = true, session, idempotencyKey} = options;
     const mutating = method !== 'GET';
     if (session && !isCurrentSession(session)) throw sessionChanged();
-    const token = mutating ? csrf ?? await fetchCsrf() : null;
+    const token = mutating || session ? csrf ?? await fetchCsrf() : null;
     if (session) {
       if (!isCurrentSession(session)) throw sessionChanged();
       if (token?.userId === null) throw new ApiError(statusMessages[401], 401);
@@ -56,7 +57,7 @@ export function createApiClient({fetcher = (...args) => fetch(...args), timeoutM
     let body;
     if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
     if (form !== undefined) { headers['Content-Type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(form).toString(); }
-    if (token) headers[token.headerName] = token.token;
+    if (token && mutating) headers[token.headerName] = token.token;
     if (idempotencyKey) headers[IDEMPOTENCY_HEADER] = idempotencyKey;
 
     let response;
@@ -70,6 +71,7 @@ export function createApiClient({fetcher = (...args) => fetch(...args), timeoutM
       throw new ApiError('서버와 연결하지 못했어요. 연결을 확인하고 다시 시도해 주세요.');
     }
 
+    if (session && !mutating && !isCurrentSession(session)) throw sessionChanged();
     if (response.status === 403 && mutating && retryCsrf) {
       csrf = null;
       return request(path, {...options, retryCsrf: false});
