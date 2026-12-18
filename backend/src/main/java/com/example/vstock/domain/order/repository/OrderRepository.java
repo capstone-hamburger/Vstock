@@ -9,6 +9,7 @@ import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -16,6 +17,24 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface OrderRepository extends JpaRepository<Order, Long> {
+
+    @Query("""
+            select o from Order o join fetch o.stock
+            where o.user.userId = :userId and o.traderType = com.example.vstock.domain.order.entity.TraderType.USER
+              and o.status in :statuses
+              and (:stockId is null or o.stock.stockId = :stockId)
+              and (:cursor is null or o.orderId < :cursor)
+            order by o.orderId desc
+            """)
+    List<Order> findUserOrders(@Param("userId") Long userId, @Param("statuses") Collection<OrderStatus> statuses,
+                               @Param("stockId") Long stockId, @Param("cursor") Long cursor, Pageable pageable);
+
+    @Query("""
+            select count(o) > 0 from Order o
+            where o.orderId = :orderId and o.user.userId = :userId
+              and o.traderType = com.example.vstock.domain.order.entity.TraderType.USER
+            """)
+    boolean findUserOrderPresent(@Param("userId") Long userId, @Param("orderId") Long orderId);
 
     List<Order> findAllByUserAndTypeAndStatus(User user, OrderType type, OrderStatus status);
 
