@@ -13,6 +13,9 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -53,5 +56,30 @@ public class UserStock extends BaseTimeEntity {
         this.stock = stock;
         this.quantity = quantity;
         this.price = price;
+    }
+
+    /** 매수 체결. 평균 매입단가를 수량 가중 평균(원 단위 반올림)으로 다시 계산한다. */
+    public void addQuantity(int addQuantity, long tradePrice) {
+        if (addQuantity <= 0) {
+            throw new IllegalArgumentException("매수 수량은 0보다 커야 합니다. quantity=" + addQuantity);
+        }
+        long total = (long) quantity + addQuantity;
+        if (total > Integer.MAX_VALUE) {
+            throw new IllegalStateException("보유 수량이 허용 범위를 넘습니다.");
+        }
+        BigInteger cost = BigInteger.valueOf(price).multiply(BigInteger.valueOf(quantity))
+                .add(BigInteger.valueOf(tradePrice).multiply(BigInteger.valueOf(addQuantity)));
+        price = new BigDecimal(cost)
+                .divide(BigDecimal.valueOf(total), 0, RoundingMode.HALF_UP).longValueExact();
+        quantity = (int) total;
+    }
+
+    /** 매도 체결. 평균 매입단가는 바뀌지 않는다. */
+    public void subtractQuantity(int subtractQuantity) {
+        if (subtractQuantity <= 0 || subtractQuantity > quantity) {
+            throw new IllegalStateException("매도 수량이 보유 수량을 넘습니다. holding=" + quantity
+                    + ", sell=" + subtractQuantity);
+        }
+        quantity -= subtractQuantity;
     }
 }

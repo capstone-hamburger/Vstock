@@ -94,6 +94,15 @@ class OrderTest {
     }
 
     @Test
+    void 엔진_관리_주문은_로컬에서_취소할_수_없다() {
+        Order order = Order.ofUser(user, stock, OrderType.SELL, 1, 10_000L);
+        order.updateEngineSyncToSynced();
+
+        assertThatThrownBy(order::updateStatusToCanceled).isInstanceOf(IllegalStateException.class);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+    }
+
+    @Test
     void 이미_취소된_주문은_다시_취소할_수_없다() {
         Order order = Order.ofUser(user, stock, OrderType.BUY, 1, 10_000L);
         order.updateStatusToCanceled();
@@ -107,5 +116,55 @@ class OrderTest {
         ReflectionTestUtils.setField(order, "filledQuantity", 1);
 
         assertThatThrownBy(order::updateStatusToCanceled).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void 체결을_나눠_반영하다_전량이_되면_완료된다() {
+        Order order = Order.ofUser(new User("u", "fill@test.com", "pw", 0L, 0L),
+                new Stock("fill", Sector.IT, 1L), OrderType.BUY, 5, 100L);
+        order.updateEngineSyncToSubmitting();
+        order.updateEngineSyncToSynced();
+
+        order.applyFill(2);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(order.getRemainingQuantity()).isEqualTo(3);
+        order.applyFill(3);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.COMPLETE);
+        assertThatThrownBy(() -> order.applyFill(1)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void 취소_확정_뒤에_늦게_처리된_체결도_반영하고_취소_상태를_유지한다() {
+        Order order = Order.ofUser(new User("u", "late@test.com", "pw", 0L, 0L),
+                new Stock("late", Sector.IT, 1L), OrderType.SELL, 5, 100L);
+        order.updateEngineSyncToSubmitting();
+        order.updateEngineSyncToSynced();
+        order.updateEngineSyncToCanceling();
+        order.updateStatusToCanceledByEngine();
+
+        order.applyFill(2);
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(order.getFilledQuantity()).isEqualTo(2);
+    }
+
+    @Test
+    void 엔진_접수_대기_중이거나_취소_대기_중인_주문은_다시_취소_요청할_수_없다() {
+        Order order = Order.ofUser(new User("u", "sync@test.com", "pw", 0L, 0L),
+                new Stock("sync", Sector.IT, 1L), OrderType.BUY, 5, 100L);
+        order.updateEngineSyncToSubmitting();
+        assertThatThrownBy(order::updateEngineSyncToCanceling).isInstanceOf(IllegalStateException.class);
+        order.updateEngineSyncToSynced();
+        order.updateEngineSyncToCanceling();
+        assertThatThrownBy(order::updateEngineSyncToCanceling).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void 체결이_있는_주문은_거절로_바꿀_수_없다() {
+        Order order = Order.ofUser(new User("u", "rej@test.com", "pw", 0L, 0L),
+                new Stock("rej", Sector.IT, 1L), OrderType.BUY, 5, 100L);
+        order.updateEngineSyncToSubmitting();
+        order.applyFill(1);
+        assertThatThrownBy(order::updateStatusToRejected).isInstanceOf(IllegalStateException.class);
     }
 }

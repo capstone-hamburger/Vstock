@@ -22,9 +22,13 @@ public class OrderResponse {
     private final LocalDateTime createdAt;
 
     public static OrderResponse from(Order order) {
+        return from(order, order.getStatus(), order.getFilledQuantity());
+    }
+
+    public static OrderResponse from(Order order, OrderStatus status, int filledQuantity) {
         return new OrderResponse(
                 order.getOrderId(), order.getUser().getUserId(), order.getStock().getStockId(),
-                order.getType(), order.getStatus(), order.getQuantity(), order.getFilledQuantity(),
+                order.getType(), status, order.getQuantity(), filledQuantity,
                 order.getPrice(), order.getCreatedAt());
     }
 }

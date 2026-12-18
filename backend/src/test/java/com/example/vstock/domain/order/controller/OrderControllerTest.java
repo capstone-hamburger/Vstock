@@ -1,6 +1,7 @@
 package com.example.vstock.domain.order.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -104,6 +105,100 @@ class OrderControllerTest {
         em.clear();
         assertThat(em.createQuery("select h.quantity from UserStock h where h.user.userId = :id", Integer.class)
                 .setParameter("id", user.getUserId()).getSingleResult()).isEqualTo(10);
+    }
+
+    @Test
+    void 주문_응답_유실_뒤_같은_키로_재시도하면_취소_전_응답을_그대로_반환한다() throws Exception {
+        String original = mockMvc.perform(createRequest("\"type\":\"BUY\",\"quantity\":10,\"price\":10000")
+                        .header("Idempotency-Key", "retry-after-lost-response"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        Number orderId = JsonPath.read(original, "$.orderId");
+        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", orderId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELED"));
+        em.flush();
+        em.clear();
+
+        String replay = mockMvc.perform(createRequest("\"type\":\"BUY\",\"quantity\":1,\"price\":10000")
+                        .header("Idempotency-Key", "retry-after-lost-response"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+
+        assertThat(replay).isEqualTo(original);
+        assertThat(orderRepository.findAllByUserAndTypeAndStatus(user, OrderType.BUY, OrderStatus.PENDING)).isEmpty();
+    }
+
+    @Test
+    void 같은_키로_잔고_부족을_재시도하면_예약이_풀렸어도_첫_실패를_반환한다() throws Exception {
+        OrderResponse reserved = createOrder(OrderType.BUY, 10);
+        String fields = "\"type\":\"BUY\",\"quantity\":1,\"price\":10000";
+        String original = mockMvc.perform(createRequest(fields).header("Idempotency-Key", "insufficient-balance"))
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString();
+        orderService.deleteOrder(user.getUserId(), reserved.getOrderId());
+
+        String replay = mockMvc.perform(createRequest(fields).header("Idempotency-Key", "insufficient-balance"))
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString();
+        assertThat(replay).isEqualTo(original);
+        assertThat(orderRepository.findAllByUserAndTypeAndStatus(user, OrderType.BUY, OrderStatus.PENDING)).isEmpty();
+    }
+
+    @Test
+    void 멱등_키는_회원별로_분리하고_대소문자를_구분한다() throws Exception {
+        String fields = "\"type\":\"BUY\",\"quantity\":1,\"price\":10000";
+        User other = new User("다른회원", "other-order@test.com", user.getPassword(), 100_000L, 0L);
+        em.persist(other);
+        SessionCsrf otherSession = signIn(other.getEmail());
+
+        mockMvc.perform(createRequest(fields).header("Idempotency-Key", "Shared"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.userId").value(user.getUserId()));
+        mockMvc.perform(createRequest(fields).header("Idempotency-Key", "shared"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(otherSession.withSession(post("/orders")).contentType(MediaType.APPLICATION_JSON)
+                        .content(orderBody(fields)).header("Idempotency-Key", "Shared"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.userId").value(other.getUserId()));
+
+        assertThat(orderRepository.findAllByUserAndTypeAndStatus(user, OrderType.BUY, OrderStatus.PENDING)).hasSize(2);
+        assertThat(orderRepository.findAllByUserAndTypeAndStatus(other, OrderType.BUY, OrderStatus.PENDING)).hasSize(1);
+    }
+
+    @Test
+    void 형식에_맞지_않는_멱등_키는_주문을_생성하지_않는다() throws Exception {
+        mockMvc.perform(createRequest("\"type\":\"BUY\",\"quantity\":1,\"price\":10000")
+                        .header("Idempotency-Key", "a".repeat(129)))
+                .andExpect(status().isBadRequest());
+        assertThat(orderRepository.findAllByUserAndTypeAndStatus(user, OrderType.BUY, OrderStatus.PENDING)).isEmpty();
+    }
+
+    @Test
+    void 세션이_다른_회원으로_바뀌면_이전_회원의_주문_생성과_취소를_차단한다() throws Exception {
+        User other = new User("다른회원", "other-order@test.com", user.getPassword(), 100_000L, 0L);
+        em.persist(other);
+        String fields = "\"type\":\"BUY\",\"quantity\":1,\"price\":10000";
+        OrderResponse resting = createOrder(OrderType.BUY, 1);
+        String expectedUser = other.getUserId().toString();
+
+        mockMvc.perform(createRequest(fields).header("X-Expected-User-Id", expectedUser)
+                        .header("Idempotency-Key", "stale-session"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("USER_MISMATCH"));
+        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", resting.getOrderId()))
+                        .header("X-Expected-User-Id", expectedUser))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("USER_MISMATCH"));
+        assertThat(orderRepository.findAllByUserAndTypeAndStatus(user, OrderType.BUY, OrderStatus.PENDING))
+                .extracting(Order::getOrderId).containsExactly(resting.getOrderId());
+
+        mockMvc.perform(createRequest(fields).header("X-Expected-User-Id", user.getUserId().toString())
+                        .header("Idempotency-Key", "stale-session"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.userId").value(user.getUserId()));
+    }
+
+    @Test
+    void csrf_조회는_토큰과_현재_세션의_회원_정보를_반환한다() throws Exception {
+        mockMvc.perform(get("/auth/csrf"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.userId").value(nullValue()))
+                .andExpect(jsonPath("$.email").value(nullValue()));
+        mockMvc.perform(get("/auth/csrf").session(signedIn.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.userId").value(user.getUserId()))
+                .andExpect(jsonPath("$.email").value(user.getEmail()))
+                .andExpect(jsonPath("$.token").isString()).andExpect(jsonPath("$.headerName").isString())
+                .andExpect(jsonPath("$.parameterName").isString());
     }
 
     @Test
