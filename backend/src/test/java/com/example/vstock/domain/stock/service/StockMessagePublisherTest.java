@@ -6,33 +6,29 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.example.vstock.domain.stock.dto.CandleResponse;
 import com.example.vstock.domain.stock.entity.CandleInterval;
-import com.example.vstock.global.websocket.SubscriptionRegistry;
+import com.example.vstock.global.sse.SseHub;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 class StockMessagePublisherTest {
 
     private static final Long STOCK_ID = 1L;
-    private static final String ONE_MINUTE = "/topic/stocks/1/candles/1m";
-    private static final String TEN_MINUTES = "/topic/stocks/1/candles/10m";
+    private static final String ONE_MINUTE = "candles:1:1m";
+    private static final String TEN_MINUTES = "candles:1:10m";
 
-    private SimpMessagingTemplate messagingTemplate;
-    private SubscriptionRegistry registry;
+    private SseHub hub;
     private StockMessagePublisher publisher;
 
     @BeforeEach
     void setUp() {
-        messagingTemplate = mock(SimpMessagingTemplate.class);
-        registry = mock(SubscriptionRegistry.class);
-        publisher = new StockMessagePublisher(messagingTemplate, registry);
+        hub = mock(SseHub.class);
+        publisher = new StockMessagePublisher(hub);
     }
 
     @Test
@@ -41,7 +37,7 @@ class StockMessagePublisherTest {
         publisher.publishCandle(STOCK_ID, CandleInterval.ONE_MINUTE, candle(100, true, 2));
         publisher.flushPendingCandles();
 
-        verifyNoInteractions(messagingTemplate);
+        verify(hub, never()).send(any(), any());
     }
 
     @Test
@@ -50,10 +46,10 @@ class StockMessagePublisherTest {
         CandleResponse candle = candle(100, false, 1);
 
         publisher.publishCandle(STOCK_ID, CandleInterval.ONE_MINUTE, candle);
-        verify(messagingTemplate, never()).convertAndSend(eq(ONE_MINUTE), any(Object.class));
+        verify(hub, never()).send(eq(ONE_MINUTE), any(Object.class));
 
         publisher.flushPendingCandles();
-        verify(messagingTemplate).convertAndSend(ONE_MINUTE, candle);
+        verify(hub).send(ONE_MINUTE, candle);
     }
 
     @Test
@@ -66,8 +62,8 @@ class StockMessagePublisherTest {
         publisher.publishCandle(STOCK_ID, CandleInterval.ONE_MINUTE, last);
         publisher.flushPendingCandles();
 
-        verify(messagingTemplate, times(1)).convertAndSend(eq(ONE_MINUTE), any(Object.class));
-        verify(messagingTemplate).convertAndSend(ONE_MINUTE, last);
+        verify(hub, times(1)).send(eq(ONE_MINUTE), any(Object.class));
+        verify(hub).send(ONE_MINUTE, last);
     }
 
     @Test
@@ -78,7 +74,7 @@ class StockMessagePublisherTest {
         publisher.flushPendingCandles();
         publisher.flushPendingCandles();
 
-        verify(messagingTemplate, times(1)).convertAndSend(eq(ONE_MINUTE), any(Object.class));
+        verify(hub, times(1)).send(eq(ONE_MINUTE), any(Object.class));
     }
 
     @Test
@@ -92,8 +88,8 @@ class StockMessagePublisherTest {
         publisher.publishCandle(STOCK_ID, CandleInterval.TEN_MINUTES, tenMinutes);
         publisher.flushPendingCandles();
 
-        verify(messagingTemplate).convertAndSend(ONE_MINUTE, oneMinute);
-        verify(messagingTemplate).convertAndSend(TEN_MINUTES, tenMinutes);
+        verify(hub).send(ONE_MINUTE, oneMinute);
+        verify(hub).send(TEN_MINUTES, tenMinutes);
     }
 
     @Test
@@ -104,8 +100,8 @@ class StockMessagePublisherTest {
         publisher.publishCandle(STOCK_ID, CandleInterval.TEN_MINUTES, candle(100, false, 1));
         publisher.flushPendingCandles();
 
-        verify(messagingTemplate).convertAndSend(eq(ONE_MINUTE), any(Object.class));
-        verify(messagingTemplate, never()).convertAndSend(eq(TEN_MINUTES), any(Object.class));
+        verify(hub).send(eq(ONE_MINUTE), any(Object.class));
+        verify(hub, never()).send(eq(TEN_MINUTES), any(Object.class));
     }
 
     @Test
@@ -117,31 +113,31 @@ class StockMessagePublisherTest {
         publisher.publishCandle(STOCK_ID, CandleInterval.ONE_MINUTE, closed);
         publisher.flushPendingCandles();
 
-        InOrder inOrder = Mockito.inOrder(messagingTemplate);
-        inOrder.verify(messagingTemplate).convertAndSend(ONE_MINUTE, closed);
-        verify(messagingTemplate, times(1)).convertAndSend(eq(ONE_MINUTE), any(Object.class));
+        InOrder inOrder = Mockito.inOrder(hub);
+        inOrder.verify(hub).send(ONE_MINUTE, closed);
+        verify(hub, times(1)).send(eq(ONE_MINUTE), any(Object.class));
     }
 
     @Test
     void flush하기_전에_구독자가_사라지면_보내지_않는다() {
-        when(registry.hasSubscribers(ONE_MINUTE)).thenReturn(true, false);
+        when(hub.hasSubscribers(ONE_MINUTE)).thenReturn(true, false);
         publisher.publishCandle(STOCK_ID, CandleInterval.ONE_MINUTE, candle(100, false, 1));
 
         publisher.flushPendingCandles();
 
-        verify(messagingTemplate, never()).convertAndSend(eq(ONE_MINUTE), any(Object.class));
+        verify(hub, never()).send(eq(ONE_MINUTE), any(Object.class));
     }
 
     @Test
     void 구독자가_사라진_뒤_다시_구독해도_옛_진행_상태를_보내지_않는다() {
-        when(registry.hasSubscribers(ONE_MINUTE)).thenReturn(true, false, true);
+        when(hub.hasSubscribers(ONE_MINUTE)).thenReturn(true, false, true);
         publisher.publishCandle(STOCK_ID, CandleInterval.ONE_MINUTE, candle(100, false, 1));
         // 구독자가 없을 때의 발행이 모아 둔 옛 상태를 지운다.
         publisher.publishCandle(STOCK_ID, CandleInterval.ONE_MINUTE, candle(110, false, 2));
 
         publisher.flushPendingCandles();
 
-        verify(messagingTemplate, never()).convertAndSend(eq(ONE_MINUTE), any(Object.class));
+        verify(hub, never()).send(eq(ONE_MINUTE), any(Object.class));
     }
 
     @Test
@@ -149,13 +145,13 @@ class StockMessagePublisherTest {
         publisher.publishPrice(STOCK_ID, "price");
         publisher.publishOrderbook(STOCK_ID, "orderbook");
 
-        verify(messagingTemplate).convertAndSend("/topic/stocks/1/price", (Object) "price");
-        verify(messagingTemplate).convertAndSend("/topic/stocks/1/orderbook", (Object) "orderbook");
-        verifyNoInteractions(registry);
+        verify(hub).send("price:1", (Object) "price");
+        verify(hub).send("orderbook:1", (Object) "orderbook");
+        verify(hub, never()).hasSubscribers(any());
     }
 
     private void subscribed(String destination) {
-        when(registry.hasSubscribers(destination)).thenReturn(true);
+        when(hub.hasSubscribers(destination)).thenReturn(true);
     }
 
     private CandleResponse candle(long close, boolean finalized, long seq) {

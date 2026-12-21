@@ -36,7 +36,7 @@ public class EngineGateway {
     private final Map<Long, Instant> retryAfter = new ConcurrentHashMap<>();
     @Value("${vstock.engine.recovery-stock-id:0}")
     private long recoveryStockId;
-    // 연결·복구는 수 초까지 걸릴 수 있어 공용 스케줄러(STOMP 하트비트·봉 발행과 같은 풀)를 막지 않도록 따로 돌린다.
+    // 연결·복구는 수 초까지 걸릴 수 있어 공용 스케줄러(SSE 하트비트·봉 발행과 같은 풀)를 막지 않도록 따로 돌린다.
     private final ExecutorService connector = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().name("engine-connector").daemon(true).factory());
     private final AtomicBoolean connecting = new AtomicBoolean();

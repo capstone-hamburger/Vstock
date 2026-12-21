@@ -2,27 +2,25 @@ package com.example.vstock.domain.stock.service;
 
 import com.example.vstock.domain.stock.dto.CandleResponse;
 import com.example.vstock.domain.stock.entity.CandleInterval;
-import com.example.vstock.global.websocket.SubscriptionRegistry;
-import com.example.vstock.global.websocket.WebSocketDestination;
+import com.example.vstock.global.sse.SseHub;
+import com.example.vstock.global.sse.StreamTopic;
 import java.util.HashMap;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
  * 종목 관련 변경분을 구독자에게 발행한다.
  *
- * 기능 코드가 {@link SimpMessagingTemplate}과 경로 문자열을 직접 다루지 않게 가린다.
+ * 기능 코드가 {@link SseHub}와 토픽 문자열을 직접 다루지 않게 가린다.
  * 구독자가 없으면 메시지는 예외 없이 버려진다 — 놓친 구간은 REST 스냅샷으로 다시 받는 것을 전제한다.
  */
 @Component
 @RequiredArgsConstructor
 public class StockMessagePublisher {
 
-    private final SimpMessagingTemplate messagingTemplate;
-    private final SubscriptionRegistry subscriptionRegistry;
+    private final SseHub hub;
 
     // 아직 보내지 않은 진행 중인 봉의 최신 상태(경로 → 봉). candleLock 안에서만 읽고 쓴다.
     private final Map<String, CandleResponse> pendingCandles = new HashMap<>();
@@ -30,12 +28,12 @@ public class StockMessagePublisher {
 
     /** 최신 체결가를 발행한다. payload 타입은 차트 기능에서 DTO로 구체화한다. */
     public void publishPrice(Long stockId, Object payload) {
-        messagingTemplate.convertAndSend(WebSocketDestination.stockPrice(stockId), payload);
+        hub.send(StreamTopic.stockPrice(stockId), payload);
     }
 
     /** 호가 변동을 발행한다. payload 타입은 호가창 기능에서 DTO로 구체화한다. */
     public void publishOrderbook(Long stockId, Object payload) {
-        messagingTemplate.convertAndSend(WebSocketDestination.stockOrderbook(stockId), payload);
+        hub.send(StreamTopic.stockOrderbook(stockId), payload);
     }
 
     /**
@@ -50,16 +48,16 @@ public class StockMessagePublisher {
      * </ul>
      */
     public void publishCandle(Long stockId, CandleInterval interval, CandleResponse candle) {
-        String destination = WebSocketDestination.stockCandle(stockId, interval.getCode());
+        String destination = StreamTopic.stockCandle(stockId, interval.getCode());
         synchronized (candleLock) {
-            if (!subscriptionRegistry.hasSubscribers(destination)) {
+            if (!hub.hasSubscribers(destination)) {
                 pendingCandles.remove(destination);
                 return;
             }
             if (candle.finalized()) {
                 // 마감 메시지를 보내는 동안 flush가 더 오래된 진행 상태를 뒤따라 보내지 못하게 같은 락 안에서 보낸다.
                 pendingCandles.remove(destination);
-                messagingTemplate.convertAndSend(destination, candle);
+                hub.send(destination, candle);
             } else {
                 pendingCandles.put(destination, candle);
             }
@@ -67,12 +65,12 @@ public class StockMessagePublisher {
     }
 
     /** 모아 둔 진행 중인 봉을 경로별 최신 상태로 한 번씩 보낸다. */
-    @Scheduled(fixedDelayString = "${vstock.websocket.candle-flush-millis:100}")
+    @Scheduled(fixedDelayString = "${vstock.stream.candle-flush-millis:100}")
     public void flushPendingCandles() {
         synchronized (candleLock) {
             pendingCandles.forEach((destination, candle) -> {
-                if (subscriptionRegistry.hasSubscribers(destination)) {
-                    messagingTemplate.convertAndSend(destination, candle);
+                if (hub.hasSubscribers(destination)) {
+                    hub.send(destination, candle);
                 }
             });
             pendingCandles.clear();
