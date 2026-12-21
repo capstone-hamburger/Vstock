@@ -53,8 +53,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>미체결 주문 정리·취소는 봇 주문만 대상이다. 회원 주문은 건드리지 않는다.
  *
  * <p><b>스레드</b>: 취소 결과를 엔진에서 최대 stale-timeout만큼 기다리므로, 1초 확인({@link MarketSessionTicker})은
- * {@link #requestTick()}으로 전용 스레드에 넘긴다. {@code @Scheduled} 스레드(WebSocket 브로커 풀과 공유)를 막지 않기
- * 위해서다. 테스트는 {@link #tick()}을 직접 호출한다.
+ * {@link #requestTick()}으로 전용 스레드에 넘긴다. 캔들 flush·엔진 재연결 등 다른 작업과 공유하는 {@code @Scheduled}
+ * 스레드를 막지 않기 위해서다. 테스트는 {@link #tick()}을 직접 호출한다.
  *
  * <p>개장 상태는 메모리에만 있다. 장중에 서버를 재시작하면 첫 확인에서 다시 개장한다.
  */
