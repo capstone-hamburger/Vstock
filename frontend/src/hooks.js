@@ -3,7 +3,7 @@ import {dailyStats} from './api/vstock.mjs';
 import {mergeCandle, seriesFromResponse} from './lib/chart.mjs';
 import {createOrderFeed, initialFeedState, ORDER_IDLE_REFRESH_MS} from './lib/order-feed.mjs';
 
-/** 소켓이 다시 연결될 때마다 바뀌는 값. 끊긴 동안 놓친 변경을 REST로 다시 받는 데 쓴다. */
+/** 스트림이 다시 연결될 때마다 바뀌는 값. 끊긴 동안 놓친 변경을 REST로 다시 받는 데 쓴다. */
 export function useReconnectKey(stream) {
   const [key, setKey] = useState(0);
   useEffect(() => stream?.onConnect(() => setKey(value => value + 1)), [stream]);
@@ -53,7 +53,7 @@ export function useStocks(api, stream, enabled) {
 }
 
 /**
- * 선택한 종목·간격의 봉. 구독을 먼저 걸고 REST 스냅샷을 받은 뒤, 그동안 쌓인 소켓 메시지를
+ * 선택한 종목·간격의 봉. 구독을 먼저 걸고 REST 스냅샷을 받은 뒤, 그동안 쌓인 스트림 메시지를
  * seq 규칙(REST의 seq 이하는 버림)으로 합친다.
  */
 export function useCandles(api, stream, stockId, period) {
@@ -107,7 +107,7 @@ export function useOrderFeed(load, {keep, onSessionLost} = {}) {
 
 /**
  * 미체결 주문이 있는 종목의 현재가 메시지(체결이 일어났다는 신호)마다 refresh를 부른다.
- * 소켓이 다시 연결되면 끊긴 동안의 변경을 받기 위해 한 번 부른다. 간격 제한과 중복 합치기는 refresh가 한다.
+ * 스트림이 다시 연결되면 끊긴 동안의 변경을 받기 위해 한 번 부른다. 간격 제한과 중복 합치기는 refresh가 한다.
  * 미체결이 없어도 같은 회원이 다른 기기에서 낸 주문을 보이게 하려고, 화면이 보이는 동안 idleMs마다 부른다.
  */
 export function useOrderPolling(stream, stockIds, refresh, {enabled = true, idleMs = ORDER_IDLE_REFRESH_MS} = {}) {

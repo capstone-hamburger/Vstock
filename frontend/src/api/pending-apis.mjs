@@ -7,7 +7,7 @@ export const pendingApis = {
   orders: {method: 'GET', path: '/users/me/orders', purpose: '내 주문 목록·체결 수량·평균 체결가 (서버가 404면 준비 중으로 표시)'},
   orderTrades: {method: 'GET', path: '/users/me/orders/{orderId}/trades', purpose: '주문별 체결 목록'},
   orderEvents: {method: 'SUB', path: '/user/queue/orders', purpose: '내 주문 체결·취소 알림'},
-  orderbook: {method: 'SUB', path: '/topic/stocks/{id}/orderbook', purpose: '호가 데이터 (경로만 있고 발행 데이터 없음)'},
+  orderbook: {method: 'SUB', path: 'orderbook:{id} (/stream)', purpose: '호가 데이터 (경로만 있고 발행 데이터 없음)'},
   equityHistory: {method: 'GET', path: '/users/me/equity-history', purpose: '일별 자산 기록'},
   competitions: {method: 'GET', path: '/competitions', purpose: '투자 대회와 순위'},
   news: {method: 'GET', path: '/news', purpose: '시장 뉴스'},
