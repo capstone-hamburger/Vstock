@@ -22,6 +22,8 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
@@ -49,6 +51,9 @@ public class CandleAggregator {
 
     /** 체결 트랜잭션이 있으면 커밋된 뒤에, 없으면 바로 호출된다. 롤백된 체결은 차트에 반영되지 않는다. */
     @TransactionalEventListener(fallbackExecution = true)
+    // 커밋 직후에 호출되면 끝난 트랜잭션이 아직 묶여 있어, 저장이 거기에 합류해 실패한다. 그 트랜잭션을
+    // 분리해 봉 저장마다 새 트랜잭션이 열리게 한다.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public synchronized void onTrade(TradeEvent event) {
         LocalDateTime tradedAt = LocalDateTime.ofInstant(event.executedAt(), MarketTime.ZONE);
         long seq = lastSeq.merge(event.stockId(), 1L, Long::sum);
