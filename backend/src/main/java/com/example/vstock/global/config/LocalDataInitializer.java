@@ -29,6 +29,7 @@ public class LocalDataInitializer implements ApplicationRunner {
     // 임시값
     private static final String SEED_STOCK_NAME = "브이스톡";
     private static final Sector SEED_STOCK_SECTOR = Sector.IT;
+    // 초기 현재가이자 첫날 기준가
     private static final long INITIAL_STOCK_PRICE = 10_000L;
 
     private final StockRepository stockRepository;
@@ -46,7 +47,7 @@ public class LocalDataInitializer implements ApplicationRunner {
             log.info("시드 데이터: 종목이 이미 있어 건너뜁니다.");
             return;
         }
-        stockRepository.save(new Stock(SEED_STOCK_NAME, SEED_STOCK_SECTOR, INITIAL_STOCK_PRICE));
+        stockRepository.save(new Stock(SEED_STOCK_NAME, SEED_STOCK_SECTOR, INITIAL_STOCK_PRICE, INITIAL_STOCK_PRICE));
         log.info("시드 데이터: 종목 1개를 삽입했습니다.");
     }
 
