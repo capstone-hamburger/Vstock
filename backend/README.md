@@ -66,119 +66,112 @@ docker compose up -d
 ./gradlew test
 ```
 
-대부분의 테스트는 위 MySQL 컨테이너가 떠 있어야 한다 (`@AutoConfigureTestDatabase(replace = NONE)`). 소켓 테스트만 예외로 DB 없이 돌아간다.
+대부분의 테스트는 위 MySQL 컨테이너가 떠 있어야 한다 (`@AutoConfigureTestDatabase(replace = NONE)`). SSE 스트림 테스트만 예외로 DB 없이 돌아간다.
 
 ```bash
-./gradlew test --tests "com.example.vstock.global.websocket.*"
+./gradlew test --tests "com.example.vstock.global.sse.*"
 ```
 
 ---
 
-## WebSocket
+## 실시간 스트림 (SSE)
 
-종목 상세 화면은 **진입 시 REST로 스냅샷을 받고, 이후 소켓으로 변경분만 받는다.**
+종목 상세 화면은 **진입 시 REST로 스냅샷을 받고, 이후 SSE(Server-Sent Events)로 변경분만 받는다.** 서버에서 클라이언트로만 흐르고, 클라이언트가 보내는 메시지는 없다. 주문은 HTTP(`POST /orders`)로 넣는다.
 
 | 항목 | 값 |
 | --- | --- |
-| 핸드셰이크 | `ws://localhost:8080/ws` (STOMP) |
-| 구독 prefix | `/topic` |
-| 발행 prefix | `/app` (클라이언트 → 서버) |
-| 체결가 경로 | `/topic/stocks/{stockId}/price` |
-| 호가 경로 | `/topic/stocks/{stockId}/orderbook` |
-| 봉 경로 | `/topic/stocks/{stockId}/candles/{interval}` (`1m`, `10m`, `1h`, `1d`, `1M`) |
+| 연결 | `GET /stream?topics=price:1,candles:1:1m` (`text/event-stream`) |
+| 체결가 토픽 | `price:{stockId}` |
+| 호가 토픽 | `orderbook:{stockId}` |
+| 봉 토픽 | `candles:{stockId}:{interval}` (`1m`, `10m`, `1h`, `1d`, `1M`) |
 | 종목 스냅샷 | `GET /stocks/{stockId}` (진입 시 1회) |
 
-종목 스냅샷 응답과 체결가 푸시 형식은 다음과 같다. 스냅샷의 `currentPrice`는 소켓과 같은 기준(최근 체결가, 체결이 없으면 DB 값)이고, 서버를 재시작한 직후에는 저장된 마지막 1분봉의 종가로 시작한다. 그래서 스냅샷을 받은 뒤 구독해도 값이 어긋나지 않는다.
+연결 하나가 토픽 여러 개를 구독한다. 토픽은 연결할 때 정하고, 바꾸려면 새로 연결한다. 이벤트 이름(`event:`)이 토픽 이름이다. 토픽이 1~100개가 아니거나 형식이 틀리면 `400`이다.
+
+종목 스냅샷 응답과 체결가 푸시 형식은 다음과 같다. 스냅샷의 `currentPrice`는 스트림과 같은 기준(최근 체결가, 체결이 없으면 DB 값)이고, 서버를 재시작한 직후에는 저장된 마지막 1분봉의 종가로 시작한다. 그래서 스냅샷을 받은 뒤 구독해도 값이 어긋나지 않는다.
 
 ```json
 // GET /stocks/1
 { "stockId": 1, "name": "삼성전자", "sector": "IT", "currentPrice": 70300 }
+```
 
-// /topic/stocks/1/price (체결 1건마다)
-{ "stockId": 1, "price": 70300, "quantity": 5, "executedAt": 1793059200000 }
+```
+// GET /stream?topics=price:1 (체결 1건마다)
+event: price:1
+data: {"stockId":1,"price":70300,"quantity":5,"executedAt":1793059200000}
 ```
 
 `executedAt`은 epoch 밀리초다. 없는 종목은 404.
 
 ### 봉 푸시 규칙
 
-봉(`/candles/{interval}`)은 체결 1건이 아니라 **그 봉의 전체 상태**를 보낸다. 클라이언트는 같은 `time`의 봉을 통째로 교체한다.
+봉(`candles:{stockId}:{interval}`)은 체결 1건이 아니라 **그 봉의 전체 상태**를 보낸다. 클라이언트는 같은 `time`의 봉을 통째로 교체한다. 봉의 집계와 DB 저장은 구독자와 무관하게 항상 일어나고, 아래 규칙은 푸시에만 적용된다.
 
-- **구독한 간격만 보낸다.** 그 경로를 구독하는 연결이 없으면 메시지를 만들지 않는다. 간격을 바꾸면 새 간격을 구독한 뒤 REST로 현재 봉부터 받는다. (구독자 수는 `SubscriptionRegistry`가 센다.)
-- **진행 중인 봉(`finalized: false`)은 모아서 보낸다.** 경로별로 최신 상태만 들고 있다가 `vstock.websocket.candle-flush-millis`(기본 100ms)마다 한 번씩 보낸다. 봉은 교체하는 값이라 중간 상태를 건너뛰어도 결과가 같다.
+- **구독한 간격만 보낸다.** 그 토픽을 구독하는 연결이 없으면 메시지를 만들지 않는다. 간격을 바꾸면 새 간격으로 다시 연결한 뒤 REST로 현재 봉부터 받는다. (구독자 수는 `SseHub`가 센다.)
+- **진행 중인 봉(`finalized: false`)은 모아서 보낸다.** 토픽별로 최신 상태만 들고 있다가 `vstock.stream.candle-flush-millis`(기본 100ms)마다 한 번씩 보낸다. 봉은 교체하는 값이라 중간 상태를 건너뛰어도 결과가 같다.
 - **마감된 봉(`finalized: true`)은 즉시 보낸다.** 모아 둔 이전 진행 상태는 버린다.
-- 체결가(`/price`)는 체결마다 바로 보낸다.
+- 체결가(`price`)는 체결마다 바로 보낸다.
 
 ### 구성
 
 ```
-global/
-├── config/
-│   └── WebSocketConfig.java            # 엔드포인트·브로커·인터셉터·에러핸들러 등록
-├── websocket/
-│   ├── WebSocketDestination.java       # 구독·발행 경로 (문자열은 여기서만 만든다)
-│   ├── StompAuthChannelInterceptor.java # CONNECT 인증 (#5 전까지 통과) + 클라이언트 SEND를 /app으로 제한
-│   ├── StompEventListener.java         # 연결·구독 생명주기 로깅
-│   ├── SubscriptionRegistry.java       # 경로별 구독자 수 (구독한 봉만 발행하기 위해)
-│   └── WebSocketErrorHandler.java      # STOMP 예외 로깅 후 ERROR 프레임
-└── security/                           # Spring Security 설정 (#5에서 구현)
+global/sse/
+├── StreamController.java   # GET /stream — 토픽 검증 후 연결을 SseHub에 등록
+├── SseHub.java             # 연결·토픽별 구독자 수 관리, 이벤트 전송, 15초 하트비트
+└── StreamTopic.java        # 토픽 이름 (문자열은 여기서만 만든다) + 요청 토픽 검증
 
 domain/stock/
 ├── controller/
-│   └── StockController.java            # GET /stocks/{stockId}
+│   └── StockController.java            # GET /stocks/{stockId}, 차트 조회
 ├── event/
 │   └── TradeEvent.java                 # 체결 1건 (체결 엔진 연동부가 발행)
 ├── service/
 │   ├── StockService.java               # 종목 스냅샷 (최근 체결가 우선)
 │   ├── LatestPriceStore.java           # 종목별 최근 체결가 (메모리)
 │   ├── LatestPriceInitializer.java     # 서버 시작 시 마지막 1분봉 종가로 최근 체결가 복구
-│   ├── StockPriceListener.java         # TradeEvent → 현재가 갱신 + /price 푸시
+│   ├── StockPriceListener.java         # TradeEvent → 현재가 갱신 + price 푸시
 │   └── StockMessagePublisher.java      # 종목 변경분 발행 (봉은 구독 간격만, 진행 봉은 모아서)
 └── dto/                                # StockResponse, PriceResponse
 ```
 
-소켓 **공통 설정은 `global/`**, **도메인별 발행은 `domain/<도메인>/service/`** 에 둔다. 발행할 때는 도메인 publisher를 주입받아 쓰고, 경로 문자열이나 `SimpMessagingTemplate`을 직접 다루지 않는다.
+**공통 SSE 설정은 `global/sse`**, **도메인별 발행은 `domain/<도메인>/service/`** 에 둔다. 발행할 때는 도메인 publisher를 주입받아 쓰고, 토픽 문자열이나 `SseHub`를 직접 다루지 않는다.
 
 ```java
 stockMessagePublisher.publishPrice(stockId, payload);
 stockMessagePublisher.publishOrderbook(stockId, payload);
 ```
 
-> 클라이언트가 `/topic/...`로 직접 SEND하면 다른 구독자에게 가짜 시세를 뿌릴 수 있어서, 클라이언트의 SEND는 `/app/...`만 허용하고 나머지는 ERROR 프레임으로 거절한다. 서버가 발행하는 메시지에는 영향이 없다.
+> 이 스트림에는 클라이언트가 보내는 경로가 없어서, 가짜 시세를 다른 구독자에게 뿌릴 수 없다. 별도의 STOMP 설정이나 인터셉터도 없다.
 >
-> `StompAuthChannelInterceptor`는 **아직 인증을 하지 않는다.** 차트·호가창은 공개 구독 대상이고, 주문 세션 인증은 HTTP 주문 경로에 적용된다. 인증이 필요한 구독을 추가하기 전에 반드시 채워야 한다.
+> 스트림은 **아직 인증을 하지 않는다.** 차트·호가창은 공개 구독 대상이고, 주문 세션 인증은 HTTP 주문 경로에 적용된다. 내 주문 알림 같은 개인 스트림을 추가할 때는 기존 세션 쿠키로 `/stream`과 별도 경로에 인증을 건다.
 
-### 허용 Origin
+### 연결 유지와 정리
 
-소켓 핸드셰이크는 CORS 대상이 아니라 Origin을 따로 허용해야 한다. `application.yml`의 값을 프론트 dev 서버 포트에 맞게 조정한다.
-
-```yaml
-vstock:
-  websocket:
-    allowed-origins: http://localhost:3000,http://localhost:5173
-```
+- 서버는 15초마다 주석 줄(`:keepalive`)을 보낸다. 프록시가 유휴 연결을 끊지 않게 하고, 탭이 닫히거나 네트워크가 끊긴 연결을 쓰기 실패로 감지해 구독자에서 지운다.
+- 연결 직후 `retry:3000`과 `:connected`를 보낸다. 브라우저(`EventSource`)는 끊기면 3초 뒤 스스로 다시 연결한다.
+- 프록시·게이트웨이는 응답을 버퍼링하거나 gzip으로 묶지 않게 설정해야 한다. (Vite 개발 프록시는 그대로 동작한다.)
 
 ### 로컬 확인
 
-앱을 띄운 뒤 브라우저 콘솔에서 확인한다 (허용 Origin에 포함된 페이지에서 실행해야 한다).
+앱을 띄운 뒤 터미널에서 확인한다.
 
-```js
-const client = new StompJs.Client({ brokerURL: 'ws://localhost:8080/ws' });
-client.onConnect = () => {
-  client.subscribe('/topic/stocks/1/price', (msg) => console.log(JSON.parse(msg.body)));
-};
-client.activate();   // 연결
-
-client.deactivate(); // 연결 끊기 (STOMP DISCONNECT 후 소켓 종료, 구독은 서버가 함께 정리한다)
+```bash
+curl -N 'http://localhost:8080/stream?topics=price:1,candles:1:1m'
 ```
 
-종목 화면을 벗어날 때는 `deactivate()`를 호출한다. 탭이 닫히거나 네트워크가 끊겨 DISCONNECT를 못 보내는 경우를 위해 서버는 하트비트(10초)를 켜 두었고, 클라이언트가 하트비트를 협상했다면(`@stomp/stompjs`는 기본 10초) 그 시간 안에 신호가 없는 세션을 끊어서 정리한다.
+브라우저 콘솔에서는 다음처럼 확인한다.
 
-구독자가 없을 때 발행된 메시지는 예외 없이 버려진다. 놓친 구간은 REST 스냅샷으로 다시 받는 것을 전제한다.
+```js
+const source = new EventSource('/stream?topics=price:1');
+source.addEventListener('price:1', (event) => console.log(JSON.parse(event.data)));
+source.close(); // 연결 끊기 (서버가 구독을 함께 정리한다)
+```
 
-> 현재 브로커는 **인메모리**다. 서버를 여러 대로 늘리면 인스턴스별로 구독이 분리되므로 외부 브로커(Redis/RabbitMQ)로 교체해야 한다.
+종목 화면을 벗어날 때는 `close()`를 호출한다. 구독자가 없을 때 발행된 메시지는 예외 없이 버려진다. 놓친 구간은 REST 스냅샷으로 다시 받는 것을 전제한다.
+
+> 현재 연결 관리는 **인메모리**다. 서버를 여러 대로 늘리면 인스턴스별로 연결이 분리되므로 외부 브로커(Redis 등)가 필요하다.
 >
-> `TradeEvent`를 실제로 발행하는 지점(체결 엔진 연동)은 후속 이슈 범위다. 그 전까지 `/price`는 이벤트를 직접 발행해야 움직인다.
+> 체결 엔진과의 연결(`infra/engine`)은 이 스트림과 별개인 백엔드↔엔진 WebSocket이다.
 
 ---
 
@@ -202,8 +195,8 @@ client.deactivate(); // 연결 끊기 (STOMP DISCONNECT 후 소켓 종료, 구�
 com.example.vstock
 ├── global
 │   ├── common      # BaseTimeEntity 등 공통 상위 타입
-│   ├── config      # JPA·WebSocket 등 설정
-│   ├── websocket   # 소켓 공통 (경로, 인터셉터, 이벤트, 에러 핸들러)
+│   ├── config      # JPA 등 설정
+│   ├── sse         # 실시간 스트림 공통 (토픽, 연결 관리, /stream 컨트롤러)
 │   └── security    # Spring Security 설정 (#5)
 ├── domain          # 도메인별 entity / repository / service / controller / dto
 │   ├── user
@@ -286,7 +279,7 @@ IntelliJ HTTP Client에서는 `backend/http/http-client.private.env.json`에 `lo
 
 ### 현재가 조회
 
-`GET /stocks/{stockId}`는 [종목 스냅샷](#websocket)을 사용한다. 주문 접수·취소는 시세를 바꾸지 않는다.
+`GET /stocks/{stockId}`는 [종목 스냅샷](#실시간-스트림-sse)을 사용한다. 주문 접수·취소는 시세를 바꾸지 않는다.
 
 ### 주문 응답과 확인 방법
 
@@ -338,7 +331,7 @@ VSTOCK_ENGINE_URL=ws://127.0.0.1:9002/
 2. 종목별 전송 잠금에서 주문 상태를 확인하고, `SUBMITTING`으로 커밋한 뒤 엔진으로 보낸다. 복구에서 이미 보낸 주문은 최초 요청이 다시 보내지 않는다. 연결 하나에서 보낸 순서대로 응답이 오므로 대기열 순서로 응답을 대응시킨다(`ERROR`에는 주문 ID가 없다).
 3. 응답 원문을 `engine_results`(수신함)에 별도 트랜잭션으로 저장
 4. 정산 트랜잭션 하나: 수신함 행 잠금 → 회원(ID 오름차순) → 주문(ID 오름차순) 잠금 → 체결마다 `trades` 저장, 양쪽 `filledQuantity`·상태, 회원 잔고·보유 주식 갱신, `TradeEvent` 발행 → 수신함 `processed=true`
-5. 커밋 뒤 `TradeEvent`가 현재가·봉·`/topic/stocks/{id}/price`로 이어진다(`trades[]` 순서대로).
+5. 커밋 뒤 `TradeEvent`가 현재가·봉·`price:{id}` 푸시로 이어진다(`trades[]` 순서대로).
 
 - 부분체결은 `PENDING` + `filledQuantity > 0`, 부분체결 후 취소는 `CANCELED` + `filledQuantity > 0`이다. 엔진 거절이나 미전송 주문은 `REJECTED`(예약 없음)다.
 - 매수 체결은 체결가로 잔고를 차감하고 평균 매입단가를 가중 평균으로 다시 계산한다. 지정가와의 차액은 예약에서 풀린다. 매도 체결은 잔고를 늘리고 보유 수량을 줄인다(0이면 행 삭제).
@@ -367,7 +360,7 @@ VSTOCK_ENGINE_URL=ws://127.0.0.1:9002/
 ### 테스트
 
 - `OrderEngineIntegrationTest`: 테스트용 엔진(`FakeMatchingEngine`, 엔진 명세를 따르는 메모리 구현)으로 체결·부분체결·취소·경합·중복 응답·연결 실패·응답 유실·엔진 재시작·정산 실패 재처리를 확인한다.
-- `RealEngineIntegrationTest`: 실제 엔진 바이너리를 띄워 주문부터 정산, STOMP 시세·봉 푸시, 엔진 재시작 복구까지 확인한다. 바이너리 경로가 있을 때만 실행한다.
+- `RealEngineIntegrationTest`: 실제 엔진 바이너리를 띄워 주문부터 정산, SSE 시세·봉 푸시, 엔진 재시작 복구까지 확인한다. 바이너리 경로가 있을 때만 실행한다.
 
 ```bash
 VSTOCK_ENGINE_BINARY=<엔진 저장소>/build/dev/app/matching_engine_server ./gradlew test

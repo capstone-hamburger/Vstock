@@ -12,21 +12,18 @@ import com.example.vstock.domain.stock.dto.PriceResponse;
 import com.example.vstock.domain.stock.service.LatestPriceStore;
 import com.example.vstock.domain.trade.entity.Trade;
 import com.example.vstock.global.common.MarketTime;
-import com.example.vstock.global.config.WebSocketConfig;
-import com.example.vstock.global.websocket.WebSocketDestination;
+import com.example.vstock.global.sse.SseTestClient;
+import com.example.vstock.global.sse.StreamTopic;
 import com.example.vstock.infra.engine.entity.EngineResult;
 import com.example.vstock.support.EngineIntegrationSupport;
 import java.io.File;
 import java.io.IOException;
-import java.lang.reflect.Type;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,18 +33,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
-import org.springframework.messaging.converter.JacksonJsonMessageConverter;
-import org.springframework.messaging.simp.stomp.StompFrameHandler;
-import org.springframework.messaging.simp.stomp.StompHeaders;
-import org.springframework.messaging.simp.stomp.StompSession;
-import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.socket.client.standard.StandardWebSocketClient;
-import org.springframework.web.socket.messaging.WebSocketStompClient;
 
 /**
- * 실제 C++ 매칭 엔진(stock-matching-engine)을 띄워 주문 → 엔진 → 정산 → 현재가·봉·STOMP 푸시까지 확인한다.
+ * 실제 C++ 매칭 엔진(stock-matching-engine)을 띄워 주문 → 엔진 → 정산 → 현재가·봉·SSE 푸시까지 확인한다.
  * {@code VSTOCK_ENGINE_BINARY}에 {@code matching_engine_server} 경로가 있을 때만 실행한다.
  *
  * <pre>
@@ -59,8 +49,7 @@ import org.springframework.web.socket.messaging.WebSocketStompClient;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "vstock.engine.enabled=true",
         "vstock.engine.request-timeout=5s",
-        "vstock.engine.reconnect-interval-millis=200",
-        "vstock.websocket.allowed-origins=*"
+        "vstock.engine.reconnect-interval-millis=200"
 })
 @Import(EngineIntegrationSupport.RecorderConfig.class)
 class RealEngineIntegrationTest extends EngineIntegrationSupport {
@@ -104,12 +93,8 @@ class RealEngineIntegrationTest extends EngineIntegrationSupport {
 
     @Test
     void 실제_엔진으로_주문_체결_정산_시세_푸시_부분체결_취소까지_이어진다() throws Exception {
-        StompSession stomp = connectStomp();
-        BlockingQueue<PriceResponse> prices = subscribe(stomp, WebSocketDestination.stockPrice(STOCK_ID),
-                PriceResponse.class);
-        BlockingQueue<CandleResponse> candles = subscribe(stomp, WebSocketDestination.stockCandle(STOCK_ID, "1m"),
-                CandleResponse.class);
-        Thread.sleep(300); // SUBSCRIBE가 브로커에 반영될 시간
+        SseTestClient prices = SseTestClient.connect(port, StreamTopic.stockPrice(STOCK_ID));
+        SseTestClient candles = SseTestClient.connect(port, StreamTopic.stockCandle(STOCK_ID, "1m"));
 
         long seller = createUser(0, 10, 9_000L);
         long buyer = createUser(200_000L, 0, 0);
@@ -121,7 +106,7 @@ class RealEngineIntegrationTest extends EngineIntegrationSupport {
         OrderResponse buy = buy(buyer, 3, 10_200L);
         assertThat(buy.getStatus()).isEqualTo(OrderStatus.COMPLETE);
 
-        PriceResponse pushed = prices.poll(5, TimeUnit.SECONDS);
+        PriceResponse pushed = prices.next(StreamTopic.stockPrice(STOCK_ID), PriceResponse.class, 5_000);
         assertThat(pushed).isNotNull();
         assertThat(pushed.price()).isEqualTo(10_100L);
         assertThat(pushed.quantity()).isEqualTo(3L);
@@ -130,7 +115,7 @@ class RealEngineIntegrationTest extends EngineIntegrationSupport {
                 java.time.Instant.ofEpochMilli(pushed.executedAt()), MarketTime.ZONE).truncatedTo(ChronoUnit.MILLIS));
         // 엔진 시각(UTC epoch ms)이 서버 시각과 크게 다르지 않다 = 단위가 밀리초다
         assertThat(Math.abs(pushed.executedAt() - System.currentTimeMillis())).isLessThan(60_000L);
-        CandleResponse candle = candles.poll(5, TimeUnit.SECONDS);
+        CandleResponse candle = candles.next(StreamTopic.stockCandle(STOCK_ID, "1m"), CandleResponse.class, 5_000);
         assertThat(candle).isNotNull();
         assertThat(candle.close()).isEqualTo(10_100L);
         assertThat(latestPriceStore.findPrice(STOCK_ID)).contains(10_100L);
@@ -159,9 +144,10 @@ class RealEngineIntegrationTest extends EngineIntegrationSupport {
             settlementService.updateOrdersByEngineResult(row.getEngineResultId());
         }
         assertThat(trades()).hasSize(2);
-        assertThat(prices.poll(500, TimeUnit.MILLISECONDS)).isNotNull();   // 두 번째 체결 푸시
-        assertThat(prices.poll(500, TimeUnit.MILLISECONDS)).isNull();      // 중복 푸시 없음
-        stomp.disconnect();
+        assertThat(prices.next(StreamTopic.stockPrice(STOCK_ID), PriceResponse.class, 500)).isNotNull();   // 두 번째 체결 푸시
+        assertThat(prices.next(500)).isNull();      // 중복 푸시 없음
+        prices.close();
+        candles.close();
     }
 
     @Test
@@ -222,30 +208,5 @@ class RealEngineIntegrationTest extends EngineIntegrationSupport {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
-    }
-
-    private StompSession connectStomp() throws Exception {
-        WebSocketStompClient client = new WebSocketStompClient(new StandardWebSocketClient());
-        client.setMessageConverter(new JacksonJsonMessageConverter());
-        return client.connectAsync("ws://localhost:" + port + WebSocketConfig.HANDSHAKE_ENDPOINT,
-                new StompSessionHandlerAdapter() {
-                }).get(5, TimeUnit.SECONDS);
-    }
-
-    private <T> BlockingQueue<T> subscribe(StompSession session, String destination, Class<T> type) {
-        BlockingQueue<T> messages = new LinkedBlockingQueue<>();
-        session.subscribe(destination, new StompFrameHandler() {
-            @Override
-            public Type getPayloadType(StompHeaders headers) {
-                return type;
-            }
-
-            @Override
-            @SuppressWarnings("unchecked")
-            public void handleFrame(StompHeaders headers, Object payload) {
-                messages.add((T) payload);
-            }
-        });
-        return messages;
     }
 }

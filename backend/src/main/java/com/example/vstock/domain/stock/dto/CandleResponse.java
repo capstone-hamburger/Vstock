@@ -1,7 +1,7 @@
 package com.example.vstock.domain.stock.dto;
 
 /**
- * 봉 1개. REST 조회와 소켓 푸시가 같은 형태를 쓴다.
+ * 봉 1개. REST 조회와 SSE 푸시가 같은 형태를 쓴다.
  *
  * @param time      봉 시작 시각 (epoch 초)
  * @param finalized 마감된 봉이면 true, 진행 중이면 false

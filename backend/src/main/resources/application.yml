@@ -21,9 +21,6 @@ spring:
         format_sql: true
 
 vstock:
-  websocket:
-    # 소켓 핸드셰이크를 허용할 프론트엔드 Origin. 프론트 스택·포트 확정 후 조정한다.
-    allowed-origins: http://localhost:3000,http://localhost:5173
   engine:
     # 체결 엔진(stock-matching-engine) 연동. false면 주문은 DB에만 PENDING으로 저장된다.
     enabled: ${VSTOCK_ENGINE_ENABLED:false}
