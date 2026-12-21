@@ -11,6 +11,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 public interface StockCandleRepository extends JpaRepository<StockCandle, StockCandleId> {
@@ -19,7 +20,9 @@ public interface StockCandleRepository extends JpaRepository<StockCandle, StockC
      * 같은 (종목, 간격, 시작 시각)이 이미 있으면 덮어쓴다. 마감 저장이 두 번 호출돼도 안전하다.
      * 간격은 {@code @Enumerated(STRING)}과 같은 형태(상수 이름)로 저장한다.
      */
-    @Transactional
+    // 커밋 직후 리스너(AFTER_COMMIT)에서도 호출된다. 기본 전파(REQUIRED)는 이미 끝난 트랜잭션에
+    // 합류해 쓰기가 실패하므로 항상 새 트랜잭션을 연다.
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     default void upsertCandle(Long stockId, CandleInterval interval, LocalDateTime startTime,
                               Long open, Long high, Long low, Long close, Long volume,
                               Long firstTradeAt, Long lastTradeAt) {
