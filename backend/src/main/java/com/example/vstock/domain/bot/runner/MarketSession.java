@@ -1,0 +1,214 @@
+package com.example.vstock.domain.bot.runner;
+
+import com.example.vstock.domain.bot.decision.DecisionParameter;
+import com.example.vstock.domain.bot.entity.Bot;
+import com.example.vstock.domain.bot.repository.BotRepository;
+import com.example.vstock.domain.bot.service.BotOrderService;
+import com.example.vstock.domain.bot.service.BotParameterService;
+import com.example.vstock.domain.stock.entity.Stock;
+import com.example.vstock.domain.stock.repository.StockRepository;
+import com.example.vstock.domain.stock.service.LatestPriceStore;
+import com.example.vstock.global.common.MarketRules;
+import com.example.vstock.global.config.BotProperties;
+import com.example.vstock.infra.engine.EngineGateway;
+import jakarta.annotation.PreDestroy;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 장 운영. {@link #tick()}이 현재 시각과 엔진 연결 상태를 보고 개장·폐장하고 봇을 켜고 끈다.
+ * 주말 구분 없이 매일 장이 열린다.
+ *
+ * <pre>
+ * 개장 (장 시간이 됐는데 아직 개장 전)
+ *   ② 봇 파라미터 받기 → 검증 → bot_parameters 저장
+ *   엔진이 준비됐으면: ① 봇 미체결 주문 정리(재시작 대비) → ③ 봇 시작
+ *   엔진이 준비되지 않았으면 봇은 대기하고, 준비되는 대로 ①·③을 한다
+ * 장중
+ *   엔진 연결이 끊기면 봇만 중지한다 (끊긴 동안에는 엔진에 취소를 보낼 수 없다)
+ *   엔진이 다시 준비되면 봇 주문을 엔진을 거쳐 전부 취소하고 봇을 다시 시작한다
+ * 폐장 (장 시간이 지났는데 개장 상태)
+ *   ① 봇 중지 → ② 봇 미체결 주문 취소(엔진 미연결이면 다음 개장 때 정리) → ③ 종가 → 다음 날 기준가
+ * </pre>
+ *
+ * <p>미체결 주문 정리·취소는 봇 주문만 대상이다. 회원 주문은 건드리지 않는다.
+ *
+ * <p><b>스레드</b>: 취소 결과를 엔진에서 최대 stale-timeout만큼 기다리므로, 1초 확인({@link MarketSessionTicker})은
+ * {@link #requestTick()}으로 전용 스레드에 넘긴다. {@code @Scheduled} 스레드(WebSocket 브로커 풀과 공유)를 막지 않기
+ * 위해서다. 테스트는 {@link #tick()}을 직접 호출한다.
+ *
+ * <p>개장 상태는 메모리에만 있다. 장중에 서버를 재시작하면 첫 확인에서 다시 개장한다.
+ */
+@Slf4j
+@Component
+public class MarketSession {
+
+    private final Clock clock;
+    private final MarketRules marketRules;
+    private final BotProperties botProperties;
+    private final StockRepository stockRepository;
+    private final BotRepository botRepository;
+    private final BotParameterService botParameterService;
+    private final BotOrderService botOrderService;
+    private final BotRunner botRunner;
+    private final EngineGateway gateway;
+    private final LatestPriceStore latestPriceStore;
+    private final TransactionTemplate transactionTemplate;
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().name("market-session").daemon(true).factory());
+    private final AtomicBoolean tickQueued = new AtomicBoolean();
+
+    private boolean open;
+    private Stock stock;
+    private List<RunningBot> todayBots = List.of();
+    // 엔진 대기 경고를 상태가 바뀔 때만 한 번 남기기 위한 표시
+    private boolean waitingForEngine;
+
+    public MarketSession(Clock clock, MarketRules marketRules, BotProperties botProperties,
+                         StockRepository stockRepository, BotRepository botRepository,
+                         BotParameterService botParameterService, BotOrderService botOrderService,
+                         BotRunner botRunner, EngineGateway gateway, LatestPriceStore latestPriceStore,
+                         PlatformTransactionManager transactionManager) {
+        this.clock = clock;
+        this.marketRules = marketRules;
+        this.botProperties = botProperties;
+        this.stockRepository = stockRepository;
+        this.botRepository = botRepository;
+        this.botParameterService = botParameterService;
+        this.botOrderService = botOrderService;
+        this.botRunner = botRunner;
+        this.gateway = gateway;
+        this.latestPriceStore = latestPriceStore;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+    }
+
+    /** 전용 스레드에 확인을 넘긴다. 앞선 확인이 아직 끝나지 않았으면 이번 확인은 건너뛴다. */
+    public void requestTick() {
+        if (!tickQueued.compareAndSet(false, true)) {
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                tick();
+            } catch (RuntimeException e) {
+                log.error("장 운영 처리 실패", e);
+            } finally {
+                tickQueued.set(false);
+            }
+        });
+    }
+
+    /** 현재 시각과 엔진 상태에 맞게 개장·폐장하거나 봇을 켜고 끈다. */
+    public synchronized void tick() {
+        LocalDateTime now = LocalDateTime.now(clock);
+        boolean marketHours = marketRules.isOpen(now.toLocalTime());
+        if (marketHours && !open) {
+            open(now.toLocalDate());
+        } else if (!marketHours && open) {
+            close();
+        } else if (open) {
+            syncBotsWithEngine();
+        }
+    }
+
+    public synchronized boolean isOpen() {
+        return open;
+    }
+
+    private void open(LocalDate today) {
+        Optional<Stock> first = stockRepository.findAll().stream().min(Comparator.comparing(Stock::getStockId));
+        if (first.isEmpty()) {
+            log.warn("종목이 없어 개장하지 않습니다.");
+            return;
+        }
+        stock = first.get();
+
+        // ② 오늘의 봇 파라미터
+        BotProperties.Market market = botProperties.market();
+        Map<Long, DecisionParameter> parameters = botParameterService.applyTodayParameters(
+                stock, today.atTime(market.openTime()), today.atTime(market.closeTime()));
+        todayBots = botRepository.findAllById(parameters.keySet()).stream()
+                .sorted(Comparator.comparing(Bot::getBotId))
+                .map(bot -> new RunningBot(bot, parameters.get(bot.getBotId()),
+                        botProperties.orderPriceBand(bot.getPersona())))
+                .toList();
+        open = true;
+        waitingForEngine = false;
+        log.info("개장: {} stockId={} 기준가={} 봇 {}개", today, stock.getStockId(), stock.getBasePrice(), todayBots.size());
+
+        // ①·③ 엔진이 준비돼 있으면 바로, 아니면 준비되는 대로
+        syncBotsWithEngine();
+    }
+
+    private void syncBotsWithEngine() {
+        boolean ready = gateway.isReady(stock.getStockId());
+        if (botRunner.isRunning()) {
+            if (!ready) {
+                botRunner.stop();
+                waitingForEngine = true;
+                log.warn("엔진 연결이 끊겨 봇을 중지합니다. 다시 연결되면 봇 주문을 정리하고 재시작합니다. stockId={}",
+                        stock.getStockId());
+            }
+            return;
+        }
+        if (!ready) {
+            if (!waitingForEngine) {
+                waitingForEngine = true;
+                log.warn("엔진이 연결되지 않아 봇을 실행하지 않습니다. stockId={}", stock.getStockId());
+            }
+            return;
+        }
+        // 남은 봇 주문(재시작·연결 끊김 전에 걸린 주문)을 엔진을 거쳐 정리한 뒤 시작한다
+        int canceled = botOrderService.cancelAllOrders(stock.getStockId());
+        if (canceled > 0) {
+            log.warn("봇 시작 전 남아 있던 봇 미체결 주문 {}건을 취소했습니다.", canceled);
+        }
+        waitingForEngine = false;
+        botRunner.start(stock, todayBots);
+    }
+
+    private void close() {
+        Long stockId = stock.getStockId();
+        // ① 봇 중지
+        botRunner.stop();
+
+        // ② 봇 미체결 주문 취소
+        if (gateway.isReady(stockId)) {
+            botOrderService.cancelAllOrders(stockId);
+        } else {
+            log.warn("폐장: 엔진이 연결되지 않아 봇 미체결 주문을 취소하지 못했습니다. 다음 개장 때 정리합니다.");
+        }
+
+        // ③ 종가 → 다음 날 기준가
+        Optional<Long> lastTradePrice = latestPriceStore.findPrice(stockId);
+        long closePrice = transactionTemplate.execute(status -> {
+            Stock managed = stockRepository.findById(stockId)
+                    .orElseThrow(() -> new IllegalStateException("종목이 없습니다. stockId=" + stockId));
+            long price = lastTradePrice.orElse(managed.getCurrentPrice());
+            managed.updateBasePrice(price);
+            return price;
+        });
+        open = false;
+        waitingForEngine = false;
+        todayBots = List.of();
+        log.info("폐장: stockId={} 종가={} → 다음 날 기준가", stockId, closePrice);
+    }
+
+    @PreDestroy
+    void shutdown() {
+        worker.shutdownNow();
+    }
+}

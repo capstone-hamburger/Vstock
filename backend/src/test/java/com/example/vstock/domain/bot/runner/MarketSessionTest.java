@@ -1,0 +1,351 @@
+package com.example.vstock.domain.bot.runner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.example.vstock.domain.bot.decision.DecisionParameter;
+import com.example.vstock.domain.bot.entity.Bot;
+import com.example.vstock.domain.bot.entity.BotSide;
+import com.example.vstock.domain.bot.entity.Persona;
+import com.example.vstock.domain.bot.repository.BotRepository;
+import com.example.vstock.domain.bot.service.BotOrderService;
+import com.example.vstock.domain.bot.service.BotParameterService;
+import com.example.vstock.domain.stock.entity.Sector;
+import com.example.vstock.domain.stock.entity.Stock;
+import com.example.vstock.domain.stock.repository.StockRepository;
+import com.example.vstock.domain.stock.service.LatestPriceStore;
+import com.example.vstock.global.common.MarketTime;
+import com.example.vstock.global.config.BotProperties;
+import com.example.vstock.infra.engine.EngineGateway;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+
+class MarketSessionTest {
+
+    private static final long STOCK_ID = 1L;
+    private static final LocalDateTime TODAY_OPEN = LocalDateTime.of(2026, 12, 21, 9, 0);
+    private static final LocalDateTime TODAY_CLOSE = LocalDateTime.of(2026, 12, 21, 17, 0);
+
+    private final MutableClock clock = new MutableClock();
+    private final BotProperties properties = properties();
+    private final StockRepository stockRepository = mock(StockRepository.class);
+    private final BotRepository botRepository = mock(BotRepository.class);
+    private final BotParameterService botParameterService = mock(BotParameterService.class);
+    private final BotOrderService botOrderService = mock(BotOrderService.class);
+    private final BotRunner botRunner = mock(BotRunner.class);
+    private final EngineGateway gateway = mock(EngineGateway.class);
+    private final LatestPriceStore latestPriceStore = new LatestPriceStore();
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+    private final AtomicBoolean running = new AtomicBoolean();
+
+    private final MarketSession session = new MarketSession(clock, properties.market().toRules(), properties,
+            stockRepository, botRepository, botParameterService, botOrderService, botRunner, gateway,
+            latestPriceStore, transactionManager);
+
+    private final Stock stock = new Stock("테스트종목", Sector.IT, 10_000L, 10_000L);
+    private final Bot buyer = bot(1L, Persona.AGGRESSIVE, BotSide.BUYER);
+    private final Bot seller = bot(2L, Persona.CONSERVATIVE, BotSide.SELLER);
+
+    @BeforeEach
+    void setUp() {
+        ReflectionTestUtils.setField(stock, "stockId", STOCK_ID);
+        when(stockRepository.findAll()).thenReturn(List.of(stock));
+        when(stockRepository.findById(STOCK_ID)).thenReturn(Optional.of(stock));
+        when(botParameterService.applyTodayParameters(any(), any(), any())).thenReturn(Map.of(
+                1L, new DecisionParameter(10_000, 10, 6), 2L, new DecisionParameter(10_100, 40, 1)));
+        when(botRepository.findAllById(any())).thenReturn(List.of(seller, buyer));
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        when(gateway.isReady(STOCK_ID)).thenReturn(true);
+        // 실제 러너처럼 start/stop으로 실행 상태가 바뀐다
+        when(botRunner.isRunning()).thenAnswer(invocation -> running.get());
+        doAnswer(invocation -> {
+            running.set(true);
+            return null;
+        }).when(botRunner).start(any(), anyList());
+        doAnswer(invocation -> {
+            running.set(false);
+            return null;
+        }).when(botRunner).stop();
+    }
+
+    @Test
+    void 개장_전에는_아무것도_하지_않는다() {
+        clock.set(TODAY_OPEN.minusNanos(1));
+
+        session.tick();
+
+        assertThat(session.isOpen()).isFalse();
+        verify(botParameterService, never()).applyTodayParameters(any(), any(), any());
+        verify(botRunner, never()).start(any(), anyList());
+    }
+
+    @Test
+    void 개장하면_파라미터를_적용하고_봇_주문을_정리한_뒤_봇을_시작한다() {
+        clock.set(TODAY_OPEN);
+
+        session.tick();
+
+        assertThat(session.isOpen()).isTrue();
+        InOrder order = inOrder(botParameterService, botOrderService, botRunner);
+        order.verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN, TODAY_CLOSE);
+        order.verify(botOrderService).cancelAllOrders(STOCK_ID);
+        order.verify(botRunner).start(eq(stock), anyList());
+    }
+
+    @Test
+    void 오늘_파라미터와_페르소나_band로_봇을_만든다() {
+        clock.set(TODAY_OPEN);
+
+        session.tick();
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<RunningBot>> captor = ArgumentCaptor.forClass(List.class);
+        verify(botRunner).start(eq(stock), captor.capture());
+        assertThat(captor.getValue()).containsExactly(
+                new RunningBot(buyer, new DecisionParameter(10_000, 10, 6), 60),
+                new RunningBot(seller, new DecisionParameter(10_100, 40, 1), 20));
+    }
+
+    @Test
+    void 장중에_앱이_켜지면_첫_확인에서_개장한다() {
+        clock.set(LocalDateTime.of(2026, 12, 21, 13, 30));
+
+        session.tick();
+
+        assertThat(session.isOpen()).isTrue();
+        verify(botRunner).start(eq(stock), anyList());
+    }
+
+    @Test
+    void 장중에는_다시_개장하지_않는다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        clock.set(TODAY_OPEN.plusSeconds(1));
+        session.tick();
+        clock.set(TODAY_OPEN.plusHours(3));
+        session.tick();
+
+        verify(botParameterService, times(1)).applyTodayParameters(any(), any(), any());
+        verify(botRunner, times(1)).start(any(), anyList());
+    }
+
+    @Test
+    void 엔진이_준비되지_않았으면_개장해도_봇을_실행하지_않는다() {
+        when(gateway.isReady(STOCK_ID)).thenReturn(false);
+        clock.set(TODAY_OPEN);
+
+        session.tick();
+        session.tick();
+
+        assertThat(session.isOpen()).isTrue();
+        verify(botParameterService).applyTodayParameters(any(), any(), any());
+        verify(botOrderService, never()).cancelAllOrders(any());
+        verify(botRunner, never()).start(any(), anyList());
+    }
+
+    @Test
+    void 엔진이_나중에_준비되면_봇_주문을_정리하고_봇을_시작한다() {
+        when(gateway.isReady(STOCK_ID)).thenReturn(false);
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        when(gateway.isReady(STOCK_ID)).thenReturn(true);
+        clock.set(TODAY_OPEN.plusSeconds(1));
+        session.tick();
+
+        InOrder order = inOrder(botOrderService, botRunner);
+        order.verify(botOrderService).cancelAllOrders(STOCK_ID);
+        order.verify(botRunner).start(eq(stock), anyList());
+    }
+
+    @Test
+    void 장중에_엔진_연결이_끊기면_봇만_중지하고_주문은_취소하지_않는다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        when(gateway.isReady(STOCK_ID)).thenReturn(false);
+        session.tick();
+
+        verify(botRunner).stop();
+        assertThat(running.get()).isFalse();
+        // 개장 때 한 번뿐
+        verify(botOrderService, times(1)).cancelAllOrders(STOCK_ID);
+        assertThat(session.isOpen()).isTrue();
+    }
+
+    @Test
+    void 엔진이_다시_연결되면_봇_주문을_엔진을_거쳐_취소하고_재시작한다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        when(gateway.isReady(STOCK_ID)).thenReturn(false);
+        session.tick();
+
+        when(gateway.isReady(STOCK_ID)).thenReturn(true);
+        session.tick();
+
+        verify(botOrderService, times(2)).cancelAllOrders(STOCK_ID);
+        verify(botRunner, times(2)).start(eq(stock), anyList());
+        assertThat(running.get()).isTrue();
+    }
+
+    @Test
+    void 폐장하면_봇을_중지하고_봇_주문을_취소한_뒤_종가를_기준가로_저장한다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        latestPriceStore.update(STOCK_ID, 9_480, Instant.now());
+
+        clock.set(TODAY_CLOSE);
+        session.tick();
+
+        assertThat(session.isOpen()).isFalse();
+        InOrder order = inOrder(botRunner, botOrderService, transactionManager);
+        order.verify(botRunner).stop();
+        order.verify(botOrderService).cancelAllOrders(STOCK_ID);
+        order.verify(transactionManager).commit(any());
+        assertThat(stock.getBasePrice()).isEqualTo(9_480L);
+    }
+
+    @Test
+    void 체결이_없었으면_DB_현재가를_종가로_쓴다() {
+        Stock other = new Stock("테스트종목", Sector.IT, 10_250L, 10_000L);
+        ReflectionTestUtils.setField(other, "stockId", STOCK_ID);
+        when(stockRepository.findById(STOCK_ID)).thenReturn(Optional.of(other));
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        clock.set(TODAY_CLOSE.plusMinutes(5));
+        session.tick();
+
+        assertThat(other.getBasePrice()).isEqualTo(10_250L);
+    }
+
+    @Test
+    void 폐장_때_엔진이_끊겨_있으면_취소는_다음_개장으로_미룬다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        when(gateway.isReady(STOCK_ID)).thenReturn(false);
+
+        clock.set(TODAY_CLOSE);
+        session.tick();
+
+        assertThat(session.isOpen()).isFalse();
+        verify(botOrderService, times(1)).cancelAllOrders(STOCK_ID);
+        assertThat(stock.getBasePrice()).isEqualTo(10_000L);
+    }
+
+    @Test
+    void 폐장_뒤에는_다음_날_개장까지_아무것도_하지_않고_다음_날_다시_개장한다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        clock.set(TODAY_CLOSE);
+        session.tick();
+        clock.set(TODAY_CLOSE.plusHours(1));
+        session.tick();
+
+        verify(botRunner, times(1)).start(any(), anyList());
+
+        clock.set(TODAY_OPEN.plusDays(1));
+        session.tick();
+
+        assertThat(session.isOpen()).isTrue();
+        verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN.plusDays(1), TODAY_CLOSE.plusDays(1));
+        verify(botRunner, times(2)).start(any(), anyList());
+    }
+
+    @Test
+    void 종목이_없으면_개장하지_않는다() {
+        when(stockRepository.findAll()).thenReturn(List.of());
+        clock.set(TODAY_OPEN);
+
+        session.tick();
+
+        assertThat(session.isOpen()).isFalse();
+        verify(botRunner, never()).start(any(), anyList());
+    }
+
+    @Test
+    void 전용_스레드에서_확인한다() throws InterruptedException {
+        clock.set(TODAY_OPEN);
+
+        session.requestTick();
+
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (!session.isOpen() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(session.isOpen()).isTrue();
+        session.shutdown();
+    }
+
+    private static Bot bot(Long id, Persona persona, BotSide side) {
+        Bot bot = new Bot(persona + "_" + side, persona, side);
+        ReflectionTestUtils.setField(bot, "botId", id);
+        return bot;
+    }
+
+    private static BotProperties properties() {
+        Map<Persona, Long> bands = new EnumMap<>(Map.of(
+                Persona.AGGRESSIVE, 60L, Persona.CONSERVATIVE, 20L, Persona.MOMENTUM, 40L));
+        Map<Persona, Map<BotSide, BotProperties.FixedParameter>> parameters = new EnumMap<>(Persona.class);
+        for (Persona persona : Persona.values()) {
+            parameters.put(persona, Map.of(
+                    BotSide.BUYER, new BotProperties.FixedParameter(10_000, 20, 3),
+                    BotSide.SELLER, new BotProperties.FixedParameter(10_000, 20, 3)));
+        }
+        return new BotProperties(
+                new BotProperties.Market(LocalTime.of(9, 0), LocalTime.of(17, 0), 10, new BigDecimal("0.30")),
+                new BotProperties.Holding(100_000, null), 0.70, 5, bands, parameters,
+                new BotProperties.MarketSession(false),
+                new BotProperties.MarketLog(false, java.nio.file.Path.of("build/market-log-test")));
+    }
+
+    /** 테스트에서 시각을 옮길 수 있는 시계 (한국 시간). */
+    private static final class MutableClock extends Clock {
+
+        private Instant instant = Instant.EPOCH;
+
+        void set(LocalDateTime time) {
+            instant = time.atZone(MarketTime.ZONE).toInstant();
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return MarketTime.ZONE;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
+    }
+}
