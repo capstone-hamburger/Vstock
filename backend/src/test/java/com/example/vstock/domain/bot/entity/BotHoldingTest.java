@@ -99,6 +99,19 @@ class BotHoldingTest {
     }
 
     @Test
+    void 예약이_풀린_뒤_늦은_매도_체결은_보유_수량만_줄인다() {
+        BotHolding holding = new BotHolding(Persona.MOMENTUM, stock, 10);
+        holding.reserve(3);
+
+        holding.decreaseUnreserved(2);
+
+        assertThat(holding.getQuantity()).isEqualTo(8);
+        assertThat(holding.getReservedQuantity()).isEqualTo(3);
+        assertThatThrownBy(() -> holding.decreaseUnreserved(6)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> holding.decreaseUnreserved(0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void 매수_체결은_보유_수량만_늘린다() {
         BotHolding holding = new BotHolding(Persona.AGGRESSIVE, stock, 0);
 

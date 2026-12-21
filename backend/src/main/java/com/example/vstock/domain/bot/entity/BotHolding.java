@@ -103,6 +103,18 @@ public class BotHolding extends BaseTimeEntity {
         quantity -= soldQuantity;
     }
 
+    /**
+     * 취소가 확정돼 예약을 이미 푼 뒤에 늦게 반영되는 매도 체결. 예약은 건드리지 않고 보유 수량만 줄인다.
+     */
+    public void decreaseUnreserved(int soldQuantity) {
+        requirePositive(soldQuantity);
+        if (soldQuantity > findAvailableQuantity()) {
+            throw new IllegalStateException("매도 가능 수량보다 많이 체결될 수 없습니다. available="
+                    + findAvailableQuantity() + ", sold=" + soldQuantity);
+        }
+        quantity -= soldQuantity;
+    }
+
     /** 매수 체결. 봇 현금은 무제한이라 수량만 늘린다. */
     public void increase(int boughtQuantity) {
         requirePositive(boughtQuantity);

@@ -1,5 +1,6 @@
 package com.example.vstock.domain.order.service;
 
+import com.example.vstock.domain.bot.service.BotHoldingService;
 import com.example.vstock.domain.order.dto.CreateOrderRequest;
 import com.example.vstock.domain.order.dto.OrderResponse;
 import com.example.vstock.domain.order.entity.EngineSyncStatus;
@@ -37,6 +38,7 @@ public class OrderCommandService {
     private final UserRepository userRepository;
     private final StockRepository stockRepository;
     private final UserStockRepository userStockRepository;
+    private final BotHoldingService botHoldingService;
 
     // 회원 잠금 대기 중 확정된 주문도 예약 계산에 포함한다.
     /**
@@ -145,6 +147,31 @@ public class OrderCommandService {
         return order;
     }
 
+    /**
+     * 봇 주문 취소의 DB 단계. 회원 취소({@link #deleteOrder})와 같은 규칙이다. DB 전용 주문은 바로 취소하고 예약을
+     * 반환하며, 엔진 주문은 취소 응답까지 상태와 예약을 유지한다.
+     *
+     * @throws IllegalArgumentException 봇 주문이 아니면
+     * @throws IllegalStateException    엔진이 준비되지 않았거나 취소할 수 없는 상태면
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Order deleteBotOrder(Long orderId, boolean engineReady) {
+        Order order = findOrderForUpdate(orderId);
+        if (order.isUserOrder()) {
+            throw new IllegalArgumentException("봇 주문이 아닙니다. orderId=" + orderId);
+        }
+        if (order.getEngineSyncStatus() == null) {
+            int remaining = order.getRemainingQuantity();
+            order.updateStatusToCanceled();
+            botHoldingService.releaseReservation(order, remaining);
+        } else if (!engineReady) {
+            throw new IllegalStateException("체결 엔진에 연결되지 않았습니다.");
+        } else {
+            order.updateEngineSyncToCanceling();
+        }
+        return order;
+    }
+
     /** 엔진에 보내지 못한 취소 요청을 되돌린다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void updateOrderToCancelNotSent(Long orderId) {
@@ -175,6 +202,7 @@ public class OrderCommandService {
         Order order = findOrderForUpdate(orderId);
         if (order.getEngineSyncStatus() == EngineSyncStatus.SUBMITTING) {
             order.updateStatusToRejected();
+            botHoldingService.releaseReservation(order, order.getQuantity());
         } else if (order.getEngineSyncStatus() == EngineSyncStatus.REPLAYING) {
             order.updateEngineSyncToSynced();
         }

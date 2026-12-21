@@ -105,6 +105,18 @@ public class OrderEngineService {
         }
     }
 
+    /** 봇 주문 취소. 회원 취소({@link #updateOrderCancellation})와 같은 순서로 DB 단계 뒤 엔진에 보낸다. */
+    public CompletableFuture<Void> updateBotOrderCancellation(Long orderId) {
+        long stockId = commandService.findOrderById(orderId).getStock().getStockId();
+        synchronized (dispatchLock(stockId)) {
+            Order order = commandService.deleteBotOrder(orderId, gateway.isReady(stockId));
+            if (order.getEngineSyncStatus() == null) {
+                return CompletableFuture.completedFuture(null);
+            }
+            return dispatch(toCancelRequest(order), orderId, EngineRequestType.CANCEL, false);
+        }
+    }
+
     private Object dispatchLock(long stockId) {
         return dispatchLocks.computeIfAbsent(stockId, ignored -> new Object());
     }
