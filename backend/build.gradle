@@ -39,5 +39,30 @@ dependencies {
 }
 
 tasks.named('test') {
-	useJUnitPlatform()
+	useJUnitPlatform {
+		// 수동 확인용 시뮬레이션(botPlayground)은 일반 테스트에서 뺀다
+		excludeTags 'playground'
+	}
+}
+
+// 봇 의사결정을 고정 가격에서 시뮬레이션해 출력한다 (DB 불필요, 가상 시간)
+// 예: ./gradlew botPlayground -Pprice=9800 -Pmid=10000 -Pstep=20 -Prate=3 -Pband=40 -Pseed=42
+// 옵션: price, mid, step, rate, side(BUY/SELL/BOTH), minutes, holding, band, seed
+tasks.register('botPlayground', Test) {
+	group = 'verification'
+	description = '봇 의사결정 수동 확인용 시뮬레이션'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform {
+		includeTags 'playground'
+	}
+	testLogging {
+		showStandardStreams = true
+	}
+	outputs.upToDateWhen { false }
+	['price', 'mid', 'step', 'rate', 'side', 'minutes', 'holding', 'band', 'seed'].each { key ->
+		if (project.hasProperty(key)) {
+			systemProperty "playground.${key}", project.property(key)
+		}
+	}
 }

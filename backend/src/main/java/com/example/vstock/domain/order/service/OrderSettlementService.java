@@ -1,5 +1,7 @@
 package com.example.vstock.domain.order.service;
 
+import com.example.vstock.domain.bot.entity.Persona;
+import com.example.vstock.domain.bot.service.BotHoldingService;
 import com.example.vstock.domain.order.entity.EngineSyncStatus;
 import com.example.vstock.domain.order.entity.Order;
 import com.example.vstock.domain.order.entity.OrderStatus;
@@ -8,8 +10,10 @@ import com.example.vstock.domain.order.repository.OrderRepository;
 import com.example.vstock.domain.stock.entity.Stock;
 import com.example.vstock.domain.stock.event.TradeEvent;
 import com.example.vstock.domain.trade.entity.Trade;
+import com.example.vstock.domain.trade.event.TradeSettledEvent;
 import com.example.vstock.domain.trade.repository.TradeRepository;
 import com.example.vstock.domain.user.entity.User;
+import com.example.vstock.global.log.TradeLog;
 import com.example.vstock.domain.user.repository.UserRepository;
 import com.example.vstock.domain.userstock.entity.UserStock;
 import com.example.vstock.domain.userstock.repository.UserStockRepository;
@@ -53,7 +57,8 @@ import org.springframework.transaction.annotation.Transactional;
  * <p><b>잠금 순서</b>: 수신함 행 → 회원(ID 오름차순) → 주문(ID 오름차순). 주문 접수·취소 API도
  * 회원 → 주문 순서로 잠그므로 교착이 생기지 않는다.
  *
- * <p><b>봇</b>: 봇은 무제한 자금 모델이라 잔고·보유 주식을 바꾸지 않고 주문 체결 수량만 반영한다.
+ * <p><b>봇</b>: 봇은 무제한 자금 모델이라 잔고는 바꾸지 않는다. 보유 주식은 페르소나별 풀이라
+ * {@link BotHoldingService}로 체결·취소 확정·거절을 반영한다(주문 잠금 뒤 보유 행 잠금).
  */
 @Slf4j
 @Service
@@ -65,6 +70,7 @@ public class OrderSettlementService {
     private final UserRepository userRepository;
     private final UserStockRepository userStockRepository;
     private final TradeRepository tradeRepository;
+    private final BotHoldingService botHoldingService;
     private final EngineJsonCodec codec;
     private final ApplicationEventPublisher events;
     private final Clock clock;
@@ -133,7 +139,12 @@ public class OrderSettlementService {
         Order order = lock(Set.of(inbox.getOrderId())).order(inbox.getOrderId());
 
         if (result.success() && result.canceledQuantity() == order.getRemainingQuantity()) {
+            boolean wasPending = order.getStatus() == OrderStatus.PENDING;
+            int remaining = order.getRemainingQuantity();
             order.updateStatusToCanceledByEngine();
+            if (wasPending) {
+                botHoldingService.releaseReservation(order, remaining);
+            }
         } else if (EngineCancelResult.ALREADY_FILLED.equals(result.failureReason())
                 && order.getStatus() == OrderStatus.COMPLETE) {
             order.updateEngineSyncToSynced();
@@ -169,6 +180,7 @@ public class OrderSettlementService {
         if (order.getEngineSyncStatus() == EngineSyncStatus.SUBMITTING && order.getFilledQuantity() == 0) {
             log.warn("주문을 거절 처리한다. orderId={} {}", order.getOrderId(), reason);
             order.updateStatusToRejected();
+            botHoldingService.releaseReservation(order, order.getQuantity());
         } else if (order.getStatus() == OrderStatus.PENDING) {
             log.error("접수됐던 주문을 엔진이 다시 거절했다. orderId={} {}", order.getOrderId(), reason);
             order.updateEngineSyncToReconcileRequired();
@@ -188,8 +200,12 @@ public class OrderSettlementService {
 
             int quantity = Math.toIntExact(engineTrade.quantity());
             long amount = Math.multiplyExact(engineTrade.price(), engineTrade.quantity());
+            // 취소 확정 뒤 늦게 반영되는 매도 체결이면 봇 예약은 이미 풀려 있다
+            boolean sellReserved = sell.getStatus() == OrderStatus.PENDING;
             buy.applyFill(quantity);
             sell.applyFill(quantity);
+            botHoldingService.applyBuyFill(buy, quantity);
+            botHoldingService.applySellFill(sell, quantity, sellReserved);
             Stock stock = buy.getStock();
             if (buy.isUserOrder()) {
                 User buyer = locked.user(buy.getUser().getUserId());
@@ -219,7 +235,19 @@ public class OrderSettlementService {
             // 커밋된 뒤에 현재가·봉·소켓으로 이어진다. trades[] 순서대로 발행한다.
             events.publishEvent(new TradeEvent(stock.getStockId(), engineTrade.price(), engineTrade.quantity(),
                     executedAt));
+            // 거래 로그·시장 검증 로그용. 누가 누구와 거래했는지를 담는다
+            events.publishEvent(new TradeSettledEvent(engineTrade.tradeId(), stock.getStockId(), engineTrade.price(),
+                    engineTrade.quantity(), executedAt, buy.getOrderId(), traderName(buy), botPersona(buy),
+                    sell.getOrderId(), traderName(sell), botPersona(sell)));
         }
+    }
+
+    private static String traderName(Order order) {
+        return order.isUserOrder() ? TradeLog.userName(order.getUser().getUserId()) : order.getBot().getName();
+    }
+
+    private static Persona botPersona(Order order) {
+        return order.isUserOrder() ? null : order.getBot().getPersona();
     }
 
     private static void validateTrade(long stockId, EngineTrade trade, Order buy, Order sell) {

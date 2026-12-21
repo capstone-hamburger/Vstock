@@ -20,3 +20,6 @@ out/
 /dist/
 /nbdist/
 /.nb-gradle/
+
+### 실행 로그 (시장 검증 CSV 등) ###
+logs/

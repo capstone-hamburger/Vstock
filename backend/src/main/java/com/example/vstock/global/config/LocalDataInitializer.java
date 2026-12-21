@@ -1,8 +1,10 @@
 package com.example.vstock.global.config;
 
 import com.example.vstock.domain.bot.entity.Bot;
+import com.example.vstock.domain.bot.entity.BotHolding;
 import com.example.vstock.domain.bot.entity.BotSide;
 import com.example.vstock.domain.bot.entity.Persona;
+import com.example.vstock.domain.bot.repository.BotHoldingRepository;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.stock.entity.Sector;
 import com.example.vstock.domain.stock.entity.Stock;
@@ -29,16 +31,20 @@ public class LocalDataInitializer implements ApplicationRunner {
     // 임시값
     private static final String SEED_STOCK_NAME = "브이스톡";
     private static final Sector SEED_STOCK_SECTOR = Sector.IT;
+    // 초기 현재가이자 첫날 기준가
     private static final long INITIAL_STOCK_PRICE = 10_000L;
 
     private final StockRepository stockRepository;
     private final BotRepository botRepository;
+    private final BotHoldingRepository botHoldingRepository;
+    private final BotProperties botProperties;
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
         seedStock();
         seedBots();
+        seedBotHoldings();
     }
 
     private void seedStock() {
@@ -46,7 +52,7 @@ public class LocalDataInitializer implements ApplicationRunner {
             log.info("시드 데이터: 종목이 이미 있어 건너뜁니다.");
             return;
         }
-        stockRepository.save(new Stock(SEED_STOCK_NAME, SEED_STOCK_SECTOR, INITIAL_STOCK_PRICE));
+        stockRepository.save(new Stock(SEED_STOCK_NAME, SEED_STOCK_SECTOR, INITIAL_STOCK_PRICE, INITIAL_STOCK_PRICE));
         log.info("시드 데이터: 종목 1개를 삽입했습니다.");
     }
 
@@ -63,5 +69,22 @@ public class LocalDataInitializer implements ApplicationRunner {
         }
         botRepository.saveAll(bots);
         log.info("시드 데이터: 봇 {}개를 삽입했습니다.", bots.size());
+    }
+
+    /** 종목마다 봇 보유 주식을 설정 비율(공격형 30 / 안정형 40 / 추세추종형 30)로 나눠 넣는다. */
+    private void seedBotHoldings() {
+        if (botHoldingRepository.count() > 0) {
+            log.info("시드 데이터: 봇 보유 주식이 이미 있어 건너뜁니다.");
+            return;
+        }
+        BotProperties.Holding holding = botProperties.holding();
+        List<BotHolding> holdings = new ArrayList<>();
+        for (Stock stock : stockRepository.findAll()) {
+            for (Persona persona : Persona.values()) {
+                holdings.add(new BotHolding(persona, stock, Math.toIntExact(holding.quantityOf(persona))));
+            }
+        }
+        botHoldingRepository.saveAll(holdings);
+        log.info("시드 데이터: 봇 보유 주식 {}행(종목당 {}주)을 삽입했습니다.", holdings.size(), holding.totalQuantity());
     }
 }

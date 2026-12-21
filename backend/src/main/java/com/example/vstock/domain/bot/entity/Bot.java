@@ -15,7 +15,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * AI 투자자 봇. 무제한 자금으로 가정하므로 잔고/보유주식은 추적하지 않는다.
+ * AI 투자자 봇. 무제한 자금으로 가정하므로 잔고는 추적하지 않는다.
+ * 보유 주식은 봇별이 아니라 페르소나별 풀({@link BotHolding})로 추적한다.
  */
 @Getter
 @Entity

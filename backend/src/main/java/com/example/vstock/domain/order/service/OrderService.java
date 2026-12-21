@@ -9,11 +9,13 @@ import com.example.vstock.domain.order.dto.TradeResponse;
 import com.example.vstock.domain.order.entity.EngineSyncStatus;
 import com.example.vstock.domain.order.entity.Order;
 import com.example.vstock.domain.order.entity.OrderStatus;
+import com.example.vstock.domain.order.entity.OrderType;
 import com.example.vstock.domain.order.repository.OrderRepository;
 import com.example.vstock.domain.trade.repository.TradeRepository;
+import com.example.vstock.global.log.TradeLog;
 import com.example.vstock.infra.engine.EngineGateway;
-import com.example.vstock.infra.engine.EngineUnavailableException;
 import com.example.vstock.infra.engine.EngineProperties;
+import com.example.vstock.infra.engine.EngineUnavailableException;
 import java.math.RoundingMode;
 import java.util.HashMap;
 import java.util.List;
@@ -111,6 +113,7 @@ public class OrderService {
         }
         requireReady(request.getStockId());
         OrderResponse created = commandService.createOrder(userId, request, true);
+        logUserOrder(userId, request, created.getOrderId());
         awaitEngine(engineService.submitOrder(created.getOrderId()), created.getOrderId());
         return commandService.findOrder(created.getOrderId());
     }
@@ -128,6 +131,7 @@ public class OrderService {
                     request.getStockId() != null && gateway.isReady(request.getStockId()));
             ResponseStatusException failure = null;
             if (enabled && attempt.newOrderId() != null) {
+                logUserOrder(userId, request, attempt.newOrderId());
                 try {
                     awaitEngine(engineService.submitOrder(attempt.newOrderId()), attempt.newOrderId());
                 } catch (ResponseStatusException e) {
@@ -136,6 +140,12 @@ public class OrderService {
             }
             return commandService.updateOrderSubmissionResponse(attempt.submissionId(), failure);
         }
+    }
+
+    // 커밋 뒤 엔진 제출 직전에 남겨 주문 줄이 그 주문의 체결 줄보다 먼저 나오게 한다
+    private static void logUserOrder(Long userId, CreateOrderRequest request, Long orderId) {
+        TradeLog.userOrder(userId, request.getType() == OrderType.BUY, request.getPrice(), request.getQuantity(),
+                orderId);
     }
 
     private void requireReady(Long stockId) {

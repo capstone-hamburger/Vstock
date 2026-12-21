@@ -60,6 +60,8 @@ docker compose up -d
 
 `local` 프로필이 기본 활성화되며, `LocalDataInitializer`가 시드 데이터를 넣는다.
 
+`spring.jpa.hibernate.ddl-auto`는 `create`다. **기동할 때마다 테이블을 지우고 다시 만든 뒤** 시드(종목 1개, 봇 6개, 봇 보유 주식 100,000주)를 넣는다. 개발 DB에 남겨야 할 데이터가 있으면 기동 전에 백업한다.
+
 ### 4. 테스트
 
 ```bash
@@ -330,12 +332,12 @@ VSTOCK_ENGINE_URL=ws://127.0.0.1:9002/
 1. 주문 트랜잭션: 회원 잠금 → 예약 검사 → `PENDING`, `engineSyncStatus=QUEUED`로 저장·커밋
 2. 종목별 전송 잠금에서 주문 상태를 확인하고, `SUBMITTING`으로 커밋한 뒤 엔진으로 보낸다. 복구에서 이미 보낸 주문은 최초 요청이 다시 보내지 않는다. 연결 하나에서 보낸 순서대로 응답이 오므로 대기열 순서로 응답을 대응시킨다(`ERROR`에는 주문 ID가 없다).
 3. 응답 원문을 `engine_results`(수신함)에 별도 트랜잭션으로 저장
-4. 정산 트랜잭션 하나: 수신함 행 잠금 → 회원(ID 오름차순) → 주문(ID 오름차순) 잠금 → 체결마다 `trades` 저장, 양쪽 `filledQuantity`·상태, 회원 잔고·보유 주식 갱신, `TradeEvent` 발행 → 수신함 `processed=true`
+4. 정산 트랜잭션 하나: 수신함 행 잠금 → 회원(ID 오름차순) → 주문(ID 오름차순) 잠금 → 체결마다 `trades` 저장, 양쪽 `filledQuantity`·상태, 회원 잔고·보유 주식(봇은 `bot_holdings`) 갱신, `TradeEvent`·`TradeSettledEvent` 발행 → 수신함 `processed=true`
 5. 커밋 뒤 `TradeEvent`가 현재가·봉·`price:{id}` 푸시로 이어진다(`trades[]` 순서대로).
 
 - 부분체결은 `PENDING` + `filledQuantity > 0`, 부분체결 후 취소는 `CANCELED` + `filledQuantity > 0`이다. 엔진 거절이나 미전송 주문은 `REJECTED`(예약 없음)다.
 - 매수 체결은 체결가로 잔고를 차감하고 평균 매입단가를 가중 평균으로 다시 계산한다. 지정가와의 차액은 예약에서 풀린다. 매도 체결은 잔고를 늘리고 보유 수량을 줄인다(0이면 행 삭제).
-- 봇은 무제한 자금 모델이라 잔고·보유 주식을 바꾸지 않고 주문 체결 수량만 반영한다.
+- 봇은 무제한 자금 모델이라 잔고는 바꾸지 않는다. 보유 주식은 페르소나별 풀(`bot_holdings`)로 `BotHoldingService`가 반영한다(아래 [AI 투자자 봇](#ai-투자자-봇)).
 - 같은 응답을 다시 처리해도 수신함 `processed`와 `(engine_session_id, engine_trade_id)` 고유 제약 때문에 정산·시세는 한 번만 반영된다.
 
 ### 장애와 복구
@@ -364,4 +366,113 @@ VSTOCK_ENGINE_URL=ws://127.0.0.1:9002/
 
 ```bash
 VSTOCK_ENGINE_BINARY=<엔진 저장소>/build/dev/app/matching_engine_server ./gradlew test
+```
+
+---
+
+## AI 투자자 봇
+
+페르소나 3종(공격형 `AGGRESSIVE` / 안정형 `CONSERVATIVE` / 추세추종형 `MOMENTUM`) × 매수·매도 = 봇 6개가 종목 1개에 지정가 주문을 낸다. 봇은 회원이 아니며 주문은 `orders`에 `trader_type = BOT`으로 남는다. 봇 현금은 무제한이고 주식만 페르소나별 보유 풀(`bot_holdings`, 같은 페르소나의 매수·매도 봇이 공유)로 추적한다. 설정은 `application.yml`의 `vstock.bot.*`에 주석과 함께 있다.
+
+### 실행
+
+봇은 **체결 엔진이 연결돼 있을 때만** 돈다(`VSTOCK_ENGINE_ENABLED=true`, 위 [체결 엔진 연동](#체결-엔진-연동)). 엔진이 꺼져 있으면(기본값) 장이 열려도 봇은 주문하지 않는다.
+
+기본 장 시간은 09:00~17:00(주말 구분 없음)이다. 바로 확인하려면 장 시간을 지금 기준으로 덮어쓴다.
+
+```bash
+OPEN=$(date -v+1M +%H:%M); CLOSE=$(date -v+31M +%H:%M); echo "개장 $OPEN / 폐장 $CLOSE"
+./gradlew bootRun --args="--vstock.bot.market.open-time=$OPEN --vstock.bot.market.close-time=$CLOSE --spring.jpa.show-sql=false" 2>&1 \
+  | tee logs/app.log | grep --line-buffered -E "^[0-9:]{8}  (매수|매도|체결)|개장|폐장|ERROR"
+```
+
+- 개장 전 약 1분은 거래 줄이 안 나오는 게 정상이다. 봇 전체가 분당 약 20번 깨어나고 그중 일부만 주문하므로 10~20초씩 줄이 없는 것도 정상이다.
+- 폐장 전에 Ctrl+C로 끄면 폐장 절차(봇 주문 취소, 기준가 저장, 일별 요약)가 돌지 않는다. 남은 봇 주문은 다음 개장 때 정리된다.
+
+### 장 운영 (`MarketSession`)
+
+1초마다 시각과 엔진 상태를 확인한다(`MarketSessionTicker`). 개장·폐장 처리는 엔진 취소 결과를 기다릴 수 있어 `@Scheduled` 스레드가 아니라 전용 스레드(`market-session`)에서 한다.
+
+| 시점 | 처리 |
+| --- | --- |
+| 개장 | 봇 파라미터 받기·검증·`bot_parameters` 저장 → (엔진 준비 시) 남은 봇 미체결 주문 취소 → 봇 시작 |
+| 장중 엔진 연결 끊김 | 봇만 중지한다. 끊긴 동안에는 엔진에 취소를 보낼 수 없다 |
+| 장중 엔진 다시 준비 | 봇 주문을 엔진을 거쳐 전부 취소하고 봇을 다시 시작한다 |
+| 폐장 | 봇 중지 → 봇 미체결 주문 취소 → 종가(마지막 체결가, 없으면 `stocks.current_price`)를 `stocks.base_price`(다음 날 기준가)로 저장 → 일별 요약 CSV |
+
+미체결 주문 정리는 **봇 주문만** 대상이다. 회원 주문은 건드리지 않는다. `vstock.bot.market-session.auto-run=false`면 자동 운영을 끈다(테스트 설정).
+
+### 의사결정 (`BotDecisionMaker`)
+
+```
+u ~ U(0, 100),  C = 현재가(마지막 체결가)
+매수: 의향가 r = P50 + (50 − u)·step,  r ≥ C 이면 매수.  확률 p = clamp(50 + (P50 − C)/step, 0, 100)%
+매도: 의향가 r = P50 − (50 − u)·step,  r ≤ C 이면 매도.  확률 p = clamp(50 + (C − P50)/step, 0, 100)%
+주문 가격: 매수 = min(r 호가 내림, C + band), 매도 = max(r 호가 올림, C − band) → 가격제한폭(기준가 ±30%) 밖이면 주문 안 함
+수량 = 1 + (확률 p' = min(p, 0.70)로 성공하는 동안 반복), 매도는 매도 가능 수량까지
+```
+
+| 페르소나 | 매수 봇 (P50 / step / 분당 N) | 매도 봇 | band |
+| --- | --- | --- | --- |
+| AGGRESSIVE | 10000 / 10 / 6 | 10000 / 10 / 6 | 60원 |
+| CONSERVATIVE | 9900 / 40 / 1 | 10100 / 40 / 1 | 20원 |
+| MOMENTUM | 10000 / 20 / 3 | 10000 / 20 / 3 | 40원 |
+
+- 호출 간격은 평균 `60/N`초의 지수분포다. 스레드 1개짜리 스케줄러(`BotRunner`)가 모든 봇을 돌린다.
+- 전체 봇 합산 초당 5건을 넘는 주문은 건너뛴다(`OrderRateLimiter`).
+- 파라미터는 하루 1회 개장 때 받는다. 지금은 설정값(`FixedBotParameterProvider`)이고 LLM 호출은 없다. 검증에 실패하면 그 봇의 최근 값을 오늘 날짜로 다시 저장해 쓰고, 최근 값도 없으면 그 봇은 그날 쉰다.
+
+### 주문과 보유 주식
+
+- 주문 저장(매도면 보유 행을 잠그고 매도 가능 수량을 다시 확인해 예약) → **커밋** → 엔진 제출. 회원 주문과 같은 순서다.
+- 체결·엔진 취소 확정·거절·미전송 시 `BotHoldingService`가 `bot_holdings`의 보유·예약 수량을 맞춘다. 검증 지표: 회원과의 거래가 없으면 봇 보유 수량 합은 항상 100,000주다.
+
+### 로그
+
+**실시간 거래 로그** (`vstock.trade`, `logging.level.vstock.trade`: `INFO` 켜짐 / `WARN` 꺼짐, 테스트는 `WARN`)
+
+```
+17:37:05  매수 |  9,920원 x   3주 | 봇   CONSERVATIVE_BUYER  #150    | 의향가 11,438 → 범위로 조정
+17:37:06  매수 | 10,050원 x  10주 | 회원 USER#3              #102
+17:37:06  체결 |  9,920원 x   1주 | CONSERVATIVE_BUYER  #150    ← MOMENTUM_SELLER     #151    | #1
+```
+
+체결 줄의 `#번호`는 엔진 체결 ID, 같은 페르소나의 봇끼리 체결되면 `| 자기체결`이 붙는다.
+
+**시장 검증 CSV** (`vstock.bot.market-log.directory`, 기본 `logs/market`, git 제외)
+
+| 파일 | 컬럼 |
+| --- | --- |
+| `{날짜}/candles.csv` | `minute, open, high, low, close, volume, fill_count` (체결 없는 분도 직전 가격·거래량 0) |
+| `{날짜}/persona_stats.csv` | `minute, persona, buy_orders, sell_orders, bought_quantity, sold_quantity, holding, buy_probability, sell_probability` |
+| `daily_summary.csv` | `date, base_price, close, high, low, volume, fill_count, self_trade_volume, self_trade_ratio`(수량 기준 %) |
+
+### 플레이그라운드
+
+DB 없이 봇 하나의 의사결정을 가상 시간으로 시뮬레이션한다. 현재가는 고정이고 체결은 없다.
+
+```bash
+./gradlew botPlayground -Pprice=9800 -Pmid=10000 -Pstep=20 -Prate=3 -Pband=40 -Pseed=42
+```
+
+| 옵션 | 기본값 | 설명 |
+| --- | --- | --- |
+| `price` | 10000 | 현재가(= 기준가) |
+| `mid` / `step` / `rate` | 10000 / 20 / 3 | P50 / step / 분당 N |
+| `side` | BOTH | `BUY`, `SELL`, `BOTH` |
+| `minutes` | 10 | 시뮬레이션 시간(분) |
+| `holding` | 1000 | 매도 가능 수량 |
+| `band` | 40 (MOMENTUM 설정값) | 주문 가격 범위(원) |
+| `seed` | 무작위 | 출력된 시드로 같은 결과를 재현한다 |
+
+### 테스트
+
+이번에 추가한 봇 테스트는 DB 없이 돈다(`domain/bot/repository`의 기존 Repository 테스트만 MySQL이 필요하다). 플레이그라운드는 `playground` 태그라 `./gradlew test`에서 빠진다.
+
+```bash
+./gradlew test --tests "com.example.vstock.domain.bot.decision.*" --tests "com.example.vstock.domain.bot.entity.*" \
+  --tests "com.example.vstock.domain.bot.service.*" --tests "com.example.vstock.domain.bot.runner.*" \
+  --tests "com.example.vstock.global.log.*" --tests "com.example.vstock.global.common.*" \
+  --tests "com.example.vstock.global.config.*" --tests "com.example.vstock.infra.marketlog.*" \
+  --tests "*OrderCommandServiceBotTest" --tests "*FixedBotParameterProviderTest"
 ```

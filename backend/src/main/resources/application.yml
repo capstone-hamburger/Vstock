@@ -13,7 +13,9 @@ spring:
 
   jpa:
     hibernate:
-      ddl-auto: update
+      # 봇 보유 주식(bot_holdings)과 종목 기준가(stocks.base_price) 추가로 스키마를 새로 만든다.
+      # 기동할 때마다 테이블을 지우고 다시 만든 뒤 local 시드가 들어간다.
+      ddl-auto: create
     open-in-view: false
     show-sql: true
     properties:
@@ -30,3 +32,50 @@ vstock:
     request-timeout: 3s
     connect-timeout: 2s
     stale-timeout: 30s
+  bot:
+    # 장 시간(개장 포함, 폐장 제외), 호가 단위(원), 가격제한폭(기준가 ±비율). 주말 구분 없이 매일 열린다.
+    market:
+      open-time: "09:00"
+      close-time: "17:00"
+      tick-size: 10
+      price-limit-rate: 0.30
+    # 봇 보유 주식 시드. 총량을 페르소나별 비율(정수 %, 합 100)로 나눈다. 봇 현금은 무제한이라 추적하지 않는다.
+    holding:
+      total-quantity: 100000
+      ratios:
+        AGGRESSIVE: 30
+        CONSERVATIVE: 40
+        MOMENTUM: 30
+    # 수량 = 1 + (확률 min(p, 이 값)으로 성공하는 동안 반복). 0.70이면 평균 3.33주
+    repeat-probability-cap: 0.70
+    # 전체 봇 합산 초당 주문 한도
+    orders-per-second: 5
+    # 주문 가격 band(원, 호가 단위의 배수). 매수 = min(의향가 내림, 현재가 + band), 매도 = max(의향가 올림, 현재가 − band)
+    order-price-bands:
+      AGGRESSIVE: 60
+      CONSERVATIVE: 20
+      MOMENTUM: 40
+    # 페르소나 × 방향별 고정 파라미터 (LLM 연동 전까지 매일 사용)
+    # mid-price: 주문 확률 50% 가격(P50), price-step: 확률 1%p당 가격, rate-per-minute: 분당 평균 참여 횟수
+    parameters:
+      AGGRESSIVE:
+        BUYER: { mid-price: 10000, price-step: 10, rate-per-minute: 6 }
+        SELLER: { mid-price: 10000, price-step: 10, rate-per-minute: 6 }
+      CONSERVATIVE:
+        BUYER: { mid-price: 9900, price-step: 40, rate-per-minute: 1 }
+        SELLER: { mid-price: 10100, price-step: 40, rate-per-minute: 1 }
+      MOMENTUM:
+        BUYER: { mid-price: 10000, price-step: 20, rate-per-minute: 3 }
+        SELLER: { mid-price: 10000, price-step: 20, rate-per-minute: 3 }
+    # false면 1초마다 장 시간을 보고 개장·폐장하는 자동 운영을 끈다
+    market-session:
+      auto-run: true
+    # 시장 검증 로그(CSV). 상대 경로는 실행 디렉터리(backend/) 기준
+    market-log:
+      enabled: true
+      directory: logs/market
+
+logging:
+  level:
+    # 실시간 거래 로그(주문·체결 한 줄씩). INFO 켜짐 / WARN 꺼짐
+    vstock.trade: INFO

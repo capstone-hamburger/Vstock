@@ -17,7 +17,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 2시간 구간별로 LLM에게 받은 봇 파라미터 이력.
+ * 봇 파라미터 이력. 하루 1회, 개장 때 받은(지금은 설정값, 나중에는 LLM) 값을 검증해 그날 적용한 값을 쌓는다.
+ * validFrom~validTo는 그날 개장~폐장 시각이고, 기존 행은 덮어쓰지 않고 날마다 행을 추가한다.
  */
 @Getter
 @Entity

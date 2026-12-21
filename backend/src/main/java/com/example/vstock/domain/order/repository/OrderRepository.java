@@ -66,6 +66,18 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     boolean findEngineSyncStatusPresent(@Param("stockId") Long stockId,
                                         @Param("syncStatus") EngineSyncStatus syncStatus);
 
+    /** 지금 취소를 보낼 수 있는 봇 미체결 주문(엔진 접수 완료 또는 DB 전용). 주문 ID 오름차순이다. */
+    @Query("""
+            select o.orderId from Order o
+            where o.stock.stockId = :stockId
+              and o.traderType = com.example.vstock.domain.order.entity.TraderType.BOT
+              and o.status = com.example.vstock.domain.order.entity.OrderStatus.PENDING
+              and (o.engineSyncStatus is null
+                   or o.engineSyncStatus = com.example.vstock.domain.order.entity.EngineSyncStatus.SYNCED)
+            order by o.orderId asc
+            """)
+    List<Long> findCancelableBotOrderIds(@Param("stockId") Long stockId);
+
     @Modifying
     @Query("""
             update Order o set o.engineSyncStatus = :target

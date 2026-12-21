@@ -1,0 +1,14 @@
+# 테스트 전용 덮어쓰기. classpath:/application.yml(main) 위에 더해진다.
+vstock:
+  bot:
+    # 테스트 중에 장이 자동으로 열려 봇이 주문하지 않도록 끈다. 장 운영 테스트는 tick()을 직접 호출한다
+    market-session:
+      auto-run: false
+    # 테스트가 남기는 시장 검증 로그(CSV) 위치
+    market-log:
+      directory: build/market-log-test
+
+logging:
+  level:
+    # 테스트에서는 실시간 거래 로그를 끈다
+    vstock.trade: WARN
