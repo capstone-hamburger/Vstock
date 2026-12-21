@@ -29,9 +29,12 @@ import com.example.vstock.domain.order.service.OrderEngineService;
 import com.example.vstock.domain.stock.entity.Sector;
 import com.example.vstock.domain.stock.entity.Stock;
 import com.example.vstock.domain.stock.repository.StockRepository;
+import com.example.vstock.global.common.MarketTime;
 import com.example.vstock.infra.engine.EngineGateway;
 import com.example.vstock.infra.engine.EngineProperties;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,6 +52,7 @@ class BotOrderServiceTest {
 
     private static final long STOCK_ID = 1L;
     private static final long ORDER_ID = 100L;
+    private static final Instant NOW = Instant.parse("2026-12-21T01:00:00Z");
 
     private final OrderRepository orderRepository = mock(OrderRepository.class);
     private final BotRepository botRepository = mock(BotRepository.class);
@@ -62,7 +66,8 @@ class BotOrderServiceTest {
             Duration.ofSeconds(3), Duration.ofSeconds(2), Duration.ofSeconds(1));
 
     private final BotOrderService service = new BotOrderService(orderRepository, botRepository, stockRepository,
-            botHoldingRepository, orderEngineService, gateway, engineProperties, events, transactionManager);
+            botHoldingRepository, orderEngineService, gateway, engineProperties, events, transactionManager,
+            Clock.fixed(NOW, MarketTime.ZONE));
 
     private final Stock stock = new Stock("테스트종목", Sector.IT, 10_000L);
     private final Bot buyer = bot(1L, Persona.CONSERVATIVE, BotSide.BUYER);
@@ -112,7 +117,7 @@ class BotOrderServiceTest {
         ArgumentCaptor<BotOrderCreatedEvent> captor = ArgumentCaptor.forClass(BotOrderCreatedEvent.class);
         verify(events).publishEvent(captor.capture());
         assertThat(captor.getValue()).isEqualTo(new BotOrderCreatedEvent(ORDER_ID, 1L, "CONSERVATIVE_BUYER",
-                Persona.CONSERVATIVE, BotSide.BUYER, STOCK_ID, 9_920, 3, 11_438.5, 0.6, true));
+                Persona.CONSERVATIVE, BotSide.BUYER, STOCK_ID, 9_920, 3, 11_438.5, 0.6, true, NOW));
     }
 
     @Test

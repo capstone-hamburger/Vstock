@@ -2,6 +2,8 @@ package com.example.vstock.domain.bot.runner;
 
 import com.example.vstock.domain.bot.decision.DecisionParameter;
 import com.example.vstock.domain.bot.entity.Bot;
+import com.example.vstock.domain.bot.entity.BotSide;
+import com.example.vstock.domain.bot.entity.Persona;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.bot.service.BotOrderService;
 import com.example.vstock.domain.bot.service.BotParameterService;
@@ -11,11 +13,13 @@ import com.example.vstock.domain.stock.service.LatestPriceStore;
 import com.example.vstock.global.common.MarketRules;
 import com.example.vstock.global.config.BotProperties;
 import com.example.vstock.infra.engine.EngineGateway;
+import com.example.vstock.infra.marketlog.MarketLogRecorder;
 import jakarta.annotation.PreDestroy;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -41,7 +45,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   엔진이 다시 준비되면 봇 주문을 엔진을 거쳐 전부 취소하고 봇을 다시 시작한다
  * 폐장 (장 시간이 지났는데 개장 상태)
  *   ① 봇 중지 → ② 봇 미체결 주문 취소(엔진 미연결이면 다음 개장 때 정리) → ③ 종가 → 다음 날 기준가
+ *   ④ 일별 요약 CSV
  * </pre>
+ *
+ * <p>장중에는 시장 검증 로그(CSV)를 분 단위로 남긴다({@link MarketLogRecorder}).
  *
  * <p>미체결 주문 정리·취소는 봇 주문만 대상이다. 회원 주문은 건드리지 않는다.
  *
@@ -65,6 +72,7 @@ public class MarketSession {
     private final BotRunner botRunner;
     private final EngineGateway gateway;
     private final LatestPriceStore latestPriceStore;
+    private final MarketLogRecorder marketLogRecorder;
     private final TransactionTemplate transactionTemplate;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
@@ -81,7 +89,7 @@ public class MarketSession {
                          StockRepository stockRepository, BotRepository botRepository,
                          BotParameterService botParameterService, BotOrderService botOrderService,
                          BotRunner botRunner, EngineGateway gateway, LatestPriceStore latestPriceStore,
-                         PlatformTransactionManager transactionManager) {
+                         MarketLogRecorder marketLogRecorder, PlatformTransactionManager transactionManager) {
         this.clock = clock;
         this.marketRules = marketRules;
         this.botProperties = botProperties;
@@ -92,6 +100,7 @@ public class MarketSession {
         this.botRunner = botRunner;
         this.gateway = gateway;
         this.latestPriceStore = latestPriceStore;
+        this.marketLogRecorder = marketLogRecorder;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
@@ -116,10 +125,12 @@ public class MarketSession {
         LocalDateTime now = LocalDateTime.now(clock);
         boolean marketHours = marketRules.isOpen(now.toLocalTime());
         if (marketHours && !open) {
-            open(now.toLocalDate());
+            open(now);
         } else if (!marketHours && open) {
             close();
         } else if (open) {
+            // 분이 바뀌었으면 지난 분의 시장 검증 로그를 쓴다
+            marketLogRecorder.onTick(now);
             syncBotsWithEngine();
         }
     }
@@ -128,7 +139,8 @@ public class MarketSession {
         return open;
     }
 
-    private void open(LocalDate today) {
+    private void open(LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
         Optional<Stock> first = stockRepository.findAll().stream().min(Comparator.comparing(Stock::getStockId));
         if (first.isEmpty()) {
             log.warn("종목이 없어 개장하지 않습니다.");
@@ -145,6 +157,7 @@ public class MarketSession {
                 .map(bot -> new RunningBot(bot, parameters.get(bot.getBotId()),
                         botProperties.orderPriceBand(bot.getPersona())))
                 .toList();
+        marketLogRecorder.startDay(now, stock.getBasePrice(), parametersByPersona(parameters));
         open = true;
         waitingForEngine = false;
         log.info("개장: {} stockId={} 기준가={} 봇 {}개", today, stock.getStockId(), stock.getBasePrice(), todayBots.size());
@@ -201,10 +214,21 @@ public class MarketSession {
             managed.updateBasePrice(price);
             return price;
         });
+        // ④ 일별 요약
+        marketLogRecorder.endDay(LocalDateTime.now(clock), closePrice);
         open = false;
         waitingForEngine = false;
         todayBots = List.of();
         log.info("폐장: stockId={} 종가={} → 다음 날 기준가", stockId, closePrice);
+    }
+
+    private Map<Persona, Map<BotSide, DecisionParameter>> parametersByPersona(Map<Long, DecisionParameter> parameters) {
+        Map<Persona, Map<BotSide, DecisionParameter>> byPersona = new EnumMap<>(Persona.class);
+        for (RunningBot bot : todayBots) {
+            byPersona.computeIfAbsent(bot.persona(), persona -> new EnumMap<>(BotSide.class))
+                    .put(bot.side(), parameters.get(bot.bot().getBotId()));
+        }
+        return byPersona;
     }
 
     @PreDestroy

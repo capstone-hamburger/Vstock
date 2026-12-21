@@ -15,6 +15,7 @@ import com.example.vstock.domain.stock.entity.Stock;
 import com.example.vstock.domain.stock.repository.StockRepository;
 import com.example.vstock.infra.engine.EngineGateway;
 import com.example.vstock.infra.engine.EngineProperties;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -53,12 +54,13 @@ public class BotOrderService {
     private final EngineProperties engineProperties;
     private final ApplicationEventPublisher events;
     private final TransactionTemplate transactionTemplate;
+    private final Clock clock;
 
     public BotOrderService(OrderRepository orderRepository, BotRepository botRepository,
                            StockRepository stockRepository, BotHoldingRepository botHoldingRepository,
                            OrderEngineService orderEngineService, EngineGateway gateway,
                            EngineProperties engineProperties, ApplicationEventPublisher events,
-                           PlatformTransactionManager transactionManager) {
+                           PlatformTransactionManager transactionManager, Clock clock) {
         this.orderRepository = orderRepository;
         this.botRepository = botRepository;
         this.stockRepository = stockRepository;
@@ -69,6 +71,7 @@ public class BotOrderService {
         this.events = events;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.transactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.clock = clock;
     }
 
     /**
@@ -92,7 +95,7 @@ public class BotOrderService {
         // 커밋된 뒤, 엔진 제출 직전. 거래 로그에서 주문 줄이 그 주문의 체결 줄보다 먼저 나오게 한다.
         events.publishEvent(new BotOrderCreatedEvent(orderId, bot.getBotId(), bot.getName(), bot.getPersona(),
                 bot.getSide(), stock.getStockId(), decision.price(), decision.quantity(), decision.intendedPrice(),
-                decision.probability(), decision.adjusted()));
+                decision.probability(), decision.adjusted(), clock.instant()));
         try {
             orderEngineService.submitOrder(orderId).whenComplete((ignored, error) -> {
                 if (error != null) {

@@ -74,3 +74,8 @@ vstock:
     market-log:
       enabled: true
       directory: logs/market
+
+logging:
+  level:
+    # 실시간 거래 로그(주문·체결 한 줄씩). INFO 켜짐 / WARN 꺼짐
+    vstock.trade: INFO

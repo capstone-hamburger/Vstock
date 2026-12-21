@@ -1,5 +1,6 @@
 package com.example.vstock.domain.order.service;
 
+import com.example.vstock.domain.bot.entity.Persona;
 import com.example.vstock.domain.bot.service.BotHoldingService;
 import com.example.vstock.domain.order.entity.EngineSyncStatus;
 import com.example.vstock.domain.order.entity.Order;
@@ -9,8 +10,10 @@ import com.example.vstock.domain.order.repository.OrderRepository;
 import com.example.vstock.domain.stock.entity.Stock;
 import com.example.vstock.domain.stock.event.TradeEvent;
 import com.example.vstock.domain.trade.entity.Trade;
+import com.example.vstock.domain.trade.event.TradeSettledEvent;
 import com.example.vstock.domain.trade.repository.TradeRepository;
 import com.example.vstock.domain.user.entity.User;
+import com.example.vstock.global.log.TradeLog;
 import com.example.vstock.domain.user.repository.UserRepository;
 import com.example.vstock.domain.userstock.entity.UserStock;
 import com.example.vstock.domain.userstock.repository.UserStockRepository;
@@ -232,7 +235,19 @@ public class OrderSettlementService {
             // 커밋된 뒤에 현재가·봉·소켓으로 이어진다. trades[] 순서대로 발행한다.
             events.publishEvent(new TradeEvent(stock.getStockId(), engineTrade.price(), engineTrade.quantity(),
                     executedAt));
+            // 거래 로그·시장 검증 로그용. 누가 누구와 거래했는지를 담는다
+            events.publishEvent(new TradeSettledEvent(engineTrade.tradeId(), stock.getStockId(), engineTrade.price(),
+                    engineTrade.quantity(), executedAt, buy.getOrderId(), traderName(buy), botPersona(buy),
+                    sell.getOrderId(), traderName(sell), botPersona(sell)));
         }
+    }
+
+    private static String traderName(Order order) {
+        return order.isUserOrder() ? TradeLog.userName(order.getUser().getUserId()) : order.getBot().getName();
+    }
+
+    private static Persona botPersona(Order order) {
+        return order.isUserOrder() ? null : order.getBot().getPersona();
     }
 
     private static void validateTrade(long stockId, EngineTrade trade, Order buy, Order sell) {

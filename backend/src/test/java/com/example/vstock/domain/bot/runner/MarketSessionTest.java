@@ -26,6 +26,7 @@ import com.example.vstock.domain.stock.service.LatestPriceStore;
 import com.example.vstock.global.common.MarketTime;
 import com.example.vstock.global.config.BotProperties;
 import com.example.vstock.infra.engine.EngineGateway;
+import com.example.vstock.infra.marketlog.MarketLogRecorder;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -61,11 +62,12 @@ class MarketSessionTest {
     private final EngineGateway gateway = mock(EngineGateway.class);
     private final LatestPriceStore latestPriceStore = new LatestPriceStore();
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+    private final MarketLogRecorder recorder = mock(MarketLogRecorder.class);
     private final AtomicBoolean running = new AtomicBoolean();
 
     private final MarketSession session = new MarketSession(clock, properties.market().toRules(), properties,
             stockRepository, botRepository, botParameterService, botOrderService, botRunner, gateway,
-            latestPriceStore, transactionManager);
+            latestPriceStore, recorder, transactionManager);
 
     private final Stock stock = new Stock("테스트종목", Sector.IT, 10_000L, 10_000L);
     private final Bot buyer = bot(1L, Persona.AGGRESSIVE, BotSide.BUYER);
@@ -275,6 +277,24 @@ class MarketSessionTest {
         assertThat(session.isOpen()).isTrue();
         verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN.plusDays(1), TODAY_CLOSE.plusDays(1));
         verify(botRunner, times(2)).start(any(), anyList());
+    }
+
+    @Test
+    void 개장_장중_폐장에_맞춰_시장_검증_로그를_남긴다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        clock.set(TODAY_OPEN.plusMinutes(1));
+        session.tick();
+        latestPriceStore.update(STOCK_ID, 9_990, Instant.now());
+        clock.set(TODAY_CLOSE);
+        session.tick();
+
+        InOrder order = inOrder(recorder);
+        order.verify(recorder).startDay(TODAY_OPEN, 10_000L, Map.of(
+                Persona.AGGRESSIVE, Map.of(BotSide.BUYER, new DecisionParameter(10_000, 10, 6)),
+                Persona.CONSERVATIVE, Map.of(BotSide.SELLER, new DecisionParameter(10_100, 40, 1))));
+        order.verify(recorder).onTick(TODAY_OPEN.plusMinutes(1));
+        order.verify(recorder).endDay(TODAY_CLOSE, 9_990L);
     }
 
     @Test

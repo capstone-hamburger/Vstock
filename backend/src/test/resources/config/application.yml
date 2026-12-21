@@ -7,3 +7,8 @@ vstock:
     # 테스트가 남기는 시장 검증 로그(CSV) 위치
     market-log:
       directory: build/market-log-test
+
+logging:
+  level:
+    # 테스트에서는 실시간 거래 로그를 끈다
+    vstock.trade: WARN
