@@ -1,0 +1,478 @@
+# Vstock Backend
+
+Vstock API 서버. Spring Boot + JPA + MySQL.
+
+공통 컨벤션은 루트 [README.md](../README.md), 코드 컨벤션은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고한다.
+
+---
+
+## 기술 스택
+
+| 항목 | 버전 |
+| --- | --- |
+| Java | 21 |
+| Spring Boot | 4.1.2 |
+| Gradle | 9.8.2 (wrapper) |
+| MySQL | 8.0 (Docker) |
+
+---
+
+## 로컬 실행
+
+아래 명령은 모두 **`backend/` 디렉터리에서** 실행한다. `docker-compose.yml`과 Spring의 `.env` 조회 경로가 모두 이 디렉터리를 기준으로 동작한다.
+
+### 1. 환경변수 파일 생성
+
+```bash
+cd backend
+cp .env.example .env
+```
+
+`.env`를 열어 값을 채운다.
+
+```properties
+MYSQL_PORT=3306
+MYSQL_DATABASE=vstock
+MYSQL_USER=vstock
+MYSQL_PASSWORD=비밀번호
+MYSQL_ROOT_PASSWORD=루트비밀번호
+
+DB_URL=jdbc:mysql://localhost:3306/vstock?serverTimezone=Asia/Seoul&characterEncoding=UTF-8
+DB_USERNAME=vstock
+DB_PASSWORD=비밀번호
+```
+
+`.env`는 `.gitignore`에 등록되어 있다. 커밋하지 않는다.
+
+### 2. MySQL 컨테이너 기동
+
+```bash
+docker compose up -d
+```
+
+중지는 `docker compose down`, 데이터까지 삭제하려면 `docker compose down -v`.
+
+### 3. 애플리케이션 실행
+
+```bash
+./gradlew bootRun
+```
+
+`local` 프로필이 기본 활성화되며, `LocalDataInitializer`가 시드 데이터를 넣는다.
+
+`spring.jpa.hibernate.ddl-auto`는 `create`다. **기동할 때마다 테이블을 지우고 다시 만든 뒤** 시드(종목 1개, 봇 6개, 봇 보유 주식 100,000주)를 넣는다. 개발 DB에 남겨야 할 데이터가 있으면 기동 전에 백업한다.
+
+### 4. 테스트
+
+```bash
+./gradlew test
+```
+
+대부분의 테스트는 위 MySQL 컨테이너가 떠 있어야 한다 (`@AutoConfigureTestDatabase(replace = NONE)`). SSE 스트림 테스트만 예외로 DB 없이 돌아간다.
+
+```bash
+./gradlew test --tests "com.example.vstock.global.sse.*"
+```
+
+---
+
+## 실시간 스트림 (SSE)
+
+종목 상세 화면은 **진입 시 REST로 스냅샷을 받고, 이후 SSE(Server-Sent Events)로 변경분만 받는다.** 서버에서 클라이언트로만 흐르고, 클라이언트가 보내는 메시지는 없다. 주문은 HTTP(`POST /orders`)로 넣는다.
+
+| 항목 | 값 |
+| --- | --- |
+| 연결 | `GET /stream?topics=price:1,candles:1:1m` (`text/event-stream`) |
+| 체결가 토픽 | `price:{stockId}` |
+| 호가 토픽 | `orderbook:{stockId}` |
+| 봉 토픽 | `candles:{stockId}:{interval}` (`1m`, `10m`, `1h`, `1d`, `1M`) |
+| 종목 스냅샷 | `GET /stocks/{stockId}` (진입 시 1회) |
+
+연결 하나가 토픽 여러 개를 구독한다. 토픽은 연결할 때 정하고, 바꾸려면 새로 연결한다. 이벤트 이름(`event:`)이 토픽 이름이다. 토픽이 1~100개가 아니거나 형식이 틀리면 `400`이다.
+
+종목 스냅샷 응답과 체결가 푸시 형식은 다음과 같다. 스냅샷의 `currentPrice`는 스트림과 같은 기준(최근 체결가, 체결이 없으면 DB 값)이고, 서버를 재시작한 직후에는 저장된 마지막 1분봉의 종가로 시작한다. 그래서 스냅샷을 받은 뒤 구독해도 값이 어긋나지 않는다.
+
+```json
+// GET /stocks/1
+{ "stockId": 1, "name": "삼성전자", "sector": "IT", "currentPrice": 70300 }
+```
+
+```
+// GET /stream?topics=price:1 (체결 1건마다)
+event: price:1
+data: {"stockId":1,"price":70300,"quantity":5,"executedAt":1793059200000}
+```
+
+`executedAt`은 epoch 밀리초다. 없는 종목은 404.
+
+### 봉 푸시 규칙
+
+봉(`candles:{stockId}:{interval}`)은 체결 1건이 아니라 **그 봉의 전체 상태**를 보낸다. 클라이언트는 같은 `time`의 봉을 통째로 교체한다. 봉의 집계와 DB 저장은 구독자와 무관하게 항상 일어나고, 아래 규칙은 푸시에만 적용된다.
+
+- **구독한 간격만 보낸다.** 그 토픽을 구독하는 연결이 없으면 메시지를 만들지 않는다. 간격을 바꾸면 새 간격으로 다시 연결한 뒤 REST로 현재 봉부터 받는다. (구독자 수는 `SseHub`가 센다.)
+- **진행 중인 봉(`finalized: false`)은 모아서 보낸다.** 토픽별로 최신 상태만 들고 있다가 `vstock.stream.candle-flush-millis`(기본 100ms)마다 한 번씩 보낸다. 봉은 교체하는 값이라 중간 상태를 건너뛰어도 결과가 같다.
+- **마감된 봉(`finalized: true`)은 즉시 보낸다.** 모아 둔 이전 진행 상태는 버린다.
+- 체결가(`price`)는 체결마다 바로 보낸다.
+
+### 구성
+
+```
+global/sse/
+├── StreamController.java   # GET /stream — 토픽 검증 후 연결을 SseHub에 등록
+├── SseHub.java             # 연결·토픽별 구독자 수 관리, 이벤트 전송, 15초 하트비트
+└── StreamTopic.java        # 토픽 이름 (문자열은 여기서만 만든다) + 요청 토픽 검증
+
+domain/stock/
+├── controller/
+│   └── StockController.java            # GET /stocks/{stockId}, 차트 조회
+├── event/
+│   └── TradeEvent.java                 # 체결 1건 (체결 엔진 연동부가 발행)
+├── service/
+│   ├── StockService.java               # 종목 스냅샷 (최근 체결가 우선)
+│   ├── LatestPriceStore.java           # 종목별 최근 체결가 (메모리)
+│   ├── LatestPriceInitializer.java     # 서버 시작 시 마지막 1분봉 종가로 최근 체결가 복구
+│   ├── StockPriceListener.java         # TradeEvent → 현재가 갱신 + price 푸시
+│   └── StockMessagePublisher.java      # 종목 변경분 발행 (봉은 구독 간격만, 진행 봉은 모아서)
+└── dto/                                # StockResponse, PriceResponse
+```
+
+**공통 SSE 설정은 `global/sse`**, **도메인별 발행은 `domain/<도메인>/service/`** 에 둔다. 발행할 때는 도메인 publisher를 주입받아 쓰고, 토픽 문자열이나 `SseHub`를 직접 다루지 않는다.
+
+```java
+stockMessagePublisher.publishPrice(stockId, payload);
+stockMessagePublisher.publishOrderbook(stockId, payload);
+```
+
+> 이 스트림에는 클라이언트가 보내는 경로가 없어서, 가짜 시세를 다른 구독자에게 뿌릴 수 없다. 별도의 STOMP 설정이나 인터셉터도 없다.
+>
+> 스트림은 **아직 인증을 하지 않는다.** 차트·호가창은 공개 구독 대상이고, 주문 세션 인증은 HTTP 주문 경로에 적용된다. 내 주문 알림 같은 개인 스트림을 추가할 때는 기존 세션 쿠키로 `/stream`과 별도 경로에 인증을 건다.
+
+### 연결 유지와 정리
+
+- 서버는 15초마다 주석 줄(`:keepalive`)을 보낸다. 프록시가 유휴 연결을 끊지 않게 하고, 탭이 닫히거나 네트워크가 끊긴 연결을 쓰기 실패로 감지해 구독자에서 지운다.
+- 연결 직후 `retry:3000`과 `:connected`를 보낸다. 브라우저(`EventSource`)는 끊기면 3초 뒤 스스로 다시 연결한다.
+- 프록시·게이트웨이는 응답을 버퍼링하거나 gzip으로 묶지 않게 설정해야 한다. (Vite 개발 프록시는 그대로 동작한다.)
+
+### 로컬 확인
+
+앱을 띄운 뒤 터미널에서 확인한다.
+
+```bash
+curl -N 'http://localhost:8080/stream?topics=price:1,candles:1:1m'
+```
+
+브라우저 콘솔에서는 다음처럼 확인한다.
+
+```js
+const source = new EventSource('/stream?topics=price:1');
+source.addEventListener('price:1', (event) => console.log(JSON.parse(event.data)));
+source.close(); // 연결 끊기 (서버가 구독을 함께 정리한다)
+```
+
+종목 화면을 벗어날 때는 `close()`를 호출한다. 구독자가 없을 때 발행된 메시지는 예외 없이 버려진다. 놓친 구간은 REST 스냅샷으로 다시 받는 것을 전제한다.
+
+> 현재 연결 관리는 **인메모리**다. 서버를 여러 대로 늘리면 인스턴스별로 연결이 분리되므로 외부 브로커(Redis 등)가 필요하다.
+>
+> 체결 엔진과의 연결(`infra/engine`)은 이 스트림과 별개인 백엔드↔엔진 WebSocket이다.
+
+---
+
+## 체결 보관
+
+엔진이 알려준 체결은 `trades`에 한 건씩 저장한다. 회원이 낀 체결은 기록이라 지우지 않고, **봇끼리의 체결은 서버 재시작 때 저장되지 않은 1분봉을 다시 만드는 재료**라서 `BotTradePurger`가 주기적으로 지운다.
+
+- 종목별 삭제 기준은 **저장된 마지막 1분봉의 끝**과 **현재 시각 - 보관 시간** 중 이른 쪽이다. 서버가 꺼져 있던 동안의 체결과 저장에 실패한 봉의 재료가 지워지지 않게 하려는 것이다.
+- 저장된 1분봉이 없는 종목은 지우지 않는다.
+
+| 설정 | 기본값 | 설명 |
+| --- | --- | --- |
+| `vstock.trade.bot-retention-minutes` | 5 | 봇 체결을 최소한 이만큼 남긴다 (1 이상) |
+| `vstock.trade.purge-interval-millis` | 60000 | 정리 주기. 서버 시작 후 한 주기 뒤에 처음 실행한다 |
+
+---
+
+## 패키지 구조
+
+```
+com.example.vstock
+├── global
+│   ├── common      # BaseTimeEntity 등 공통 상위 타입
+│   ├── config      # JPA 등 설정
+│   ├── sse         # 실시간 스트림 공통 (토픽, 연결 관리, /stream 컨트롤러)
+│   └── security    # Spring Security 설정 (#5)
+├── domain          # 도메인별 entity / repository / service / controller / dto
+│   ├── user
+│   ├── bot
+│   ├── stock
+│   ├── order
+│   └── userstock
+└── infra           # 외부 시스템 연동 (C 체결 엔진, LLM API 등)
+```
+
+상세 규칙은 [CONTRIBUTING.md](CONTRIBUTING.md) 참고.
+
+---
+
+## IntelliJ 설정
+
+모노레포 전환으로 Gradle 프로젝트 루트가 `backend/`로 내려갔다. 기존에 레포 루트로 프로젝트를 열어 뒀다면 `backend/build.gradle`을 Gradle 프로젝트로 다시 import한다.
+
+---
+
+## 주문 API
+
+주문자 ID는 로그인 세션의 `@AuthenticationPrincipal`에서 가져온다. 취소는 로그인 회원이 소유한 주문으로 조회 범위를 제한한다.
+
+### 로그인과 CSRF
+
+1. `GET /auth/csrf`에서 세션 쿠키와 응답 JSON의 `headerName`·`token`을 받는다.
+2. 같은 쿠키와 CSRF 헤더를 보내면서 `POST /auth/login`을 호출한다. `email`, `password`는 `application/x-www-form-urlencoded` 본문에 넣는다. 비밀번호는 UTF-8 기준 최대 72바이트다. URL 쿼리나 72바이트 초과 입력은 `400`, 다른 본문 형식은 `415`를 반환한다. 성공은 `204`, 자격 증명 불일치는 `401`이다.
+3. 로그인 응답의 새 세션 쿠키를 사용해 `GET /auth/csrf`를 다시 호출한다. 주문 생성·취소와 `POST /auth/logout`에 새 CSRF 토큰을 보낸다. 로그아웃은 `204`를 반환하고 세션을 무효화한다.
+
+`GET /auth/csrf`의 응답에는 `token`, `headerName`, `parameterName`, `userId`, `email`이 있다. 로그인된 세션은 `userId`를 숫자, `email`을 문자열로 받고 비로그인 세션은 두 필드 모두 `null`을 받는다.
+
+로그인 계정은 `users` 테이블에 BCrypt 해시로 준비한다. 기존 평문 비밀번호가 있는 계정은 비밀번호를 재설정해 해시를 저장해야 한다. 회원가입은 별도 작업이다. 브라우저는 같은 출처에서 쿠키를 전달하고, 배포 환경에서는 HTTPS를 사용한다.
+
+로컬 DB에서만 확인할 경우 `htpasswd -nBC 10 vstock-local`을 실행해 테스트 비밀번호의 해시를 만든 뒤, 출력에서 `vstock-local:` 뒤의 해시를 넣는다.
+
+```sql
+INSERT INTO users (name, email, password, balance, investment, created_at, updated_at)
+VALUES ('로컬 주문 테스트', 'order-local@example.test', '<BCrypt 해시>', 100000, 0, NOW(), NOW());
+```
+
+IntelliJ HTTP Client에서는 `backend/http/http-client.private.env.json`에 `local` 환경을 만들고, `orderEmailEncoded`와 `orderPasswordEncoded`에 URL 인코딩한 이메일·비밀번호를 넣는다. CSRF 조회 → 로그인 → 로그인 후 CSRF 조회 순서로 실행한다. 로그인에 사용한 세션 쿠키는 HTTP Client가 이어서 보낸다.
+
+### 매수·매도 요청
+
+`POST /orders`
+
+```json
+{
+  "stockId": 1,
+  "type": "BUY",
+  "quantity": 10,
+  "price": 10000
+}
+```
+
+- `type`은 `BUY`(매수) 또는 `SELL`(매도)이다. 현재는 지정가 주문만 지원한다.
+- 종목 ID·수량·가격은 양의 정수이며 주문 금액은 `long` 범위 이내여야 한다.
+- 성공하면 `201 Created`와 주문을 반환한다. 엔진을 켜면 엔진 결과까지 반영된 상태(`PENDING`·부분체결·`COMPLETE`)이고, `vstock.engine.request-timeout` 안에 결과가 오지 않으면 `PENDING`으로 응답한 뒤 도착하는 대로 반영한다.
+- 가격은 엔진 범위(1 ~ 2,147,483,647) 안이어야 한다.
+- 엔진에 연결되지 않았으면 주문을 저장하지 않고 `503`을 반환한다.
+- 매수는 모든 종목의 미체결 매수 예약금을 잔고에서 제외하고 검사한다.
+- 매도는 해당 종목의 미체결 매도 예약 수량을 보유 수량에서 제외하고 검사한다.
+- 같은 회원의 주문 생성·취소는 회원 행 잠금과 하나의 트랜잭션으로 처리한다.
+- `Idempotency-Key`는 선택이다. 한 주문 시도에 키 하나를 발급하고 응답을 받지 못했을 때 같은 키를 사용한다. 키는 대소문자를 구분하며 영문자, 숫자, `.`, `_`, `~`, `-`로 된 1~128자다. 회원별로 첫 주문 결과의 HTTP 상태와 본문을 저장하며, 이후 같은 키로 보낸 요청에는 현재 체결·취소 상태나 새 요청 본문과 관계없이 저장된 결과를 반환한다. 주문 단계에서 확정한 오류 응답은 `{"message":"..."}` 형식이다. 인증·CSRF·회원 헤더·본문 검증은 요청마다 적용한다.
+- 주문 생성·취소에 `X-Expected-User-Id`를 선택으로 보낼 수 있다. 주문을 시작할 때 확인한 회원 ID를 10진 문자열로 보낸다. 현재 세션 회원과 다르면 `409 Conflict` 및 `{"code":"USER_MISMATCH"}`를 반환하고 주문을 변경하지 않는다. 주문의 소유자는 세션에서 확인한다.
+
+### 매수·매도 취소
+
+`DELETE /orders/{orderId}`
+
+- 성공하면 `200 OK`와 `CANCELED` 주문을 반환한다. 주문 행은 삭제하지 않는다. 엔진 관리 주문은 엔진의 취소 결과로 확정하며, 그 사이 이미 체결된 수량은 유지한다. 엔진 응답이 늦으면 `PENDING`으로 응답하고 결과가 오면 확정한다.
+- `engineSyncStatus`가 `null`인 주문은 엔진 설정과 관계없이 DB에서 취소한다. 그 외 주문은 엔진이 꺼져 있거나 해당 종목이 준비되지 않았으면 예약을 유지하고 `503`을 반환한다.
+- 엔진 연결이 준비됐어도 엔진 접수·취소 결과를 기다리는 주문은 `409`를 반환한다.
+- 로그인한 회원이 소유한 대기 주문만 취소할 수 있다. 다른 회원·봇의 주문은 없는 주문과 동일하게 `404`를 반환한다.
+- 일부 체결된 주문은 기존 `filledQuantity`를 유지하고 미체결 잔량의 예약만 해제한다.
+- 체결 완료·이미 취소된 주문은 `409 Conflict`를 반환한다.
+
+주문 접수·취소는 실제 잔고와 보유 수량을 증감하지 않는다. 예약은 `PENDING` 주문의 `quantity - filledQuantity`로 계산한다. 실제 잔고·보유 수량·체결 수량은 엔진 체결이 정산될 때 바뀐다([체결 엔진 연동](#체결-엔진-연동)).
+
+### 현재가 조회
+
+`GET /stocks/{stockId}`는 [종목 스냅샷](#실시간-스트림-sse)을 사용한다. 주문 접수·취소는 시세를 바꾸지 않는다.
+
+### 주문 응답과 확인 방법
+
+- 잘못된 입력: `400 Bad Request`
+- 로그인 세션 없음 또는 로그인 자격 증명 오류: `401 Unauthorized` (유효한 CSRF 헤더를 보낸 요청)
+- CSRF 헤더 누락 또는 불일치: `403 Forbidden`
+- 없는 회원·종목·주문 또는 로그인 회원이 소유하지 않은 주문: `404 Not Found`
+- 잔고·보유 수량 부족 또는 취소 불가능한 상태: `409 Conflict`
+- 체결 엔진에 연결되지 않음: `503 Service Unavailable`
+- IntelliJ HTTP Client 예시는 `http/orders.http`에 있다. DB에 존재하는 종목 ID를 지정한다. 매도하려면 로그인 회원의 보유 주식도 필요하다.
+
+---
+
+## 체결 엔진 연동
+
+엔진은 별도 저장소 [stock-matching-engine](https://github.com/capstone-hamburger/stock-matching-engine)의 C++ 서버다. 계약은 그 저장소의 `docs/backend-json-api.md`(develop `ad4a54f` 기준)를 따른다. 연결 코드는 `infra/engine`, 정산은 `domain/order/service`에 있다.
+
+### 실행
+
+```bash
+# 엔진 저장소에서 (Boost, nlohmann-json 필요)
+cmake --preset dev && cmake --build --preset dev
+./build/dev/app/matching_engine_server 127.0.0.1 9002 1   # 주소, 포트, DB 종목 ID
+```
+
+```properties
+# backend/.env
+VSTOCK_ENGINE_ENABLED=true
+VSTOCK_ENGINE_URL=ws://127.0.0.1:9002/
+```
+
+엔진 서버 하나가 한 종목을 맡는다. 종목을 늘리면 `vstock.engine.endpoints`에 `"[종목ID]": ws://...`를 추가하고 엔진도 그 종목 ID로 하나 더 띄운다. `enabled=false`(기본값)면 주문은 기존처럼 DB에만 저장된다.
+
+### 대응 관계
+
+| 엔진 필드 | 백엔드 값 |
+| --- | --- |
+| `orderId` | `orders.order_id` |
+| `stockId` | `stocks.stock_id` (엔진 실행 인자와 같아야 한다) |
+| `type` | `orders.type` (`BUY`/`SELL`) |
+| `userId` | 회원 `users.user_id`, 봇 `1,000,000,000,000,000,000 + bots.bot_id` (`EngineTraderId`) |
+| `price` / `quantity` | `orders.price` / 신규는 `orders.quantity`, 재접수는 잔량 |
+| `trades[].executedAt` | UTC epoch 밀리초 → `Instant` → `trades.executed_at`(Asia/Seoul) |
+| (세션) | 연결마다 새로 만드는 UUID → `trades.engine_session_id` |
+
+### 처리 흐름
+
+1. 주문 트랜잭션: 회원 잠금 → 예약 검사 → `PENDING`, `engineSyncStatus=QUEUED`로 저장·커밋
+2. 종목별 전송 잠금에서 주문 상태를 확인하고, `SUBMITTING`으로 커밋한 뒤 엔진으로 보낸다. 복구에서 이미 보낸 주문은 최초 요청이 다시 보내지 않는다. 연결 하나에서 보낸 순서대로 응답이 오므로 대기열 순서로 응답을 대응시킨다(`ERROR`에는 주문 ID가 없다).
+3. 응답 원문을 `engine_results`(수신함)에 별도 트랜잭션으로 저장
+4. 정산 트랜잭션 하나: 수신함 행 잠금 → 회원(ID 오름차순) → 주문(ID 오름차순) 잠금 → 체결마다 `trades` 저장, 양쪽 `filledQuantity`·상태, 회원 잔고·보유 주식(봇은 `bot_holdings`) 갱신, `TradeEvent`·`TradeSettledEvent` 발행 → 수신함 `processed=true`
+5. 커밋 뒤 `TradeEvent`가 현재가·봉·`price:{id}` 푸시로 이어진다(`trades[]` 순서대로).
+
+- 부분체결은 `PENDING` + `filledQuantity > 0`, 부분체결 후 취소는 `CANCELED` + `filledQuantity > 0`이다. 엔진 거절이나 미전송 주문은 `REJECTED`(예약 없음)다.
+- 매수 체결은 체결가로 잔고를 차감하고 평균 매입단가를 가중 평균으로 다시 계산한다. 지정가와의 차액은 예약에서 풀린다. 매도 체결은 잔고를 늘리고 보유 수량을 줄인다(0이면 행 삭제).
+- 봇은 무제한 자금 모델이라 잔고는 바꾸지 않는다. 보유 주식은 페르소나별 풀(`bot_holdings`)로 `BotHoldingService`가 반영한다(아래 [AI 투자자 봇](#ai-투자자-봇)).
+- 같은 응답을 다시 처리해도 수신함 `processed`와 `(engine_session_id, engine_trade_id)` 고유 제약 때문에 정산·시세는 한 번만 반영된다.
+
+### 장애와 복구
+
+| 상황 | 처리 |
+| --- | --- |
+| 연결 없음(전송 전) | 주문 저장 전 `503`. 준비 확인 뒤 끊긴 경우 엔진이 받지 않았으므로 `REJECTED`로 예약 해제 |
+| 정산 트랜잭션 실패(커밋 실패 등) | 선두 응답부터 5초마다 재처리한다. 최초 시도 포함 20회 실패하면 해당 종목을 `RECOVERING`으로 전환하고 신규 주문과 엔진 주문 취소에 `503`을 반환한다. 이후 30초 간격으로 재정산을 시도하고 대조에 성공하면 자동 재개한다. |
+| 전송 후 응답 유실·지연 | 응답이 `stale-timeout`을 넘으면 연결을 끊는다. 재연결 때 저장된 응답을 먼저 정산하고, `SUBMITTING`·`CANCELING`·`REPLAYING`으로 남은 요청은 `RECONCILE_REQUIRED`로 표시한다. |
+| `ERROR/INTERNAL_ERROR`, 취소 수량 불일치 또는 취소 결과 불명 | `RECONCILE_REQUIRED`로 표시하고 예약을 유지한다. `ORDER_NOT_FOUND`와 `ALREADY_CANCELED`만으로는 직전에 체결된 수량을 확인할 수 없다. |
+| 서버·엔진 재시작, 재연결 | 현재가 조회로 선행 응답 수신 확인 → 수신함 순서대로 정산 → 미확정 주문 검사 → 현재가와 호가 대조. 새 연결에서 현재가가 `null`이고 양쪽 호가가 모두 비었을 때만 `SYNCED` 잔량을 재적재한다. 중복 ID는 수동 확인 대상으로 남긴다. `QUEUED` 최초 전송이나 재적재 후에는 다시 대조한다. |
+
+#### 데모 중 종목 복구 (종목 ID 1 기준)
+
+1. 백엔드 로그에서 `stockId`, `engineResultId`, 보류 사유를 확인한다. DB 연결 등 정산 실패 원인을 해결하고 다음 자동 재시도를 기다린다.
+2. `RECONCILE_REQUIRED` 또는 현재가·잔량 불일치가 나오면 엔진 기록과 `engine_results`, `orders`, `trades`에서 양쪽 주문의 체결·취소, 예약과 실제 잔고·보유 수량을 대조한다. 증거가 없으면 차단을 유지한다. 상태만 바꾸거나 수신함을 지우지 않는다.
+3. 원인을 해결한 뒤 즉시 재시도하려면 기존 백엔드를 정상 종료하고 같은 설정으로 `backend/`에서 `./gradlew bootRun --args='--vstock.engine.recovery-stock-id=1'`을 실행한다. 기존 실행 명령에 같은 인자를 추가해도 된다. 해당 종목의 첫 연결에서 한 번만 30초 대기를 건너뛴다. 검증은 그대로 수행하며 외부 관리 API는 없다.
+4. 로그에 `엔진 복구 완료, 주문 접수 시작 stockId=1`이 찍히면 주문을 재개한다. 보류 로그가 남으면 사유에 따라 1~2단계로 돌아간다.
+
+종목당 한 백엔드만 엔진에 주문을 보낸다. 엔진 현재가는 정산된 마지막 수신함 체결가와 대조한다. 엔진 시작 후 첫 체결 전에는 현재가가 `null`이다. 호가 구독은 기본 5초마다 매수·매도 각각 상위 5개 가격대의 합산 잔량만 제공한다. 주문별 잔량이나 유실된 체결은 확인할 수 없으므로 호가가 같아도 `RECONCILE_REQUIRED`를 자동으로 해제하지 않는다.
+
+### 테스트
+
+- `OrderEngineIntegrationTest`: 테스트용 엔진(`FakeMatchingEngine`, 엔진 명세를 따르는 메모리 구현)으로 체결·부분체결·취소·경합·중복 응답·연결 실패·응답 유실·엔진 재시작·정산 실패 재처리를 확인한다.
+- `RealEngineIntegrationTest`: 실제 엔진 바이너리를 띄워 주문부터 정산, SSE 시세·봉 푸시, 엔진 재시작 복구까지 확인한다. 바이너리 경로가 있을 때만 실행한다.
+
+```bash
+VSTOCK_ENGINE_BINARY=<엔진 저장소>/build/dev/app/matching_engine_server ./gradlew test
+```
+
+---
+
+## AI 투자자 봇
+
+페르소나 3종(공격형 `AGGRESSIVE` / 안정형 `CONSERVATIVE` / 추세추종형 `MOMENTUM`) × 매수·매도 = 봇 6개가 종목 1개에 지정가 주문을 낸다. 봇은 회원이 아니며 주문은 `orders`에 `trader_type = BOT`으로 남는다. 봇 현금은 무제한이고 주식만 페르소나별 보유 풀(`bot_holdings`, 같은 페르소나의 매수·매도 봇이 공유)로 추적한다. 설정은 `application.yml`의 `vstock.bot.*`에 주석과 함께 있다.
+
+### 실행
+
+봇은 **체결 엔진이 연결돼 있을 때만** 돈다(`VSTOCK_ENGINE_ENABLED=true`, 위 [체결 엔진 연동](#체결-엔진-연동)). 엔진이 꺼져 있으면(기본값) 장이 열려도 봇은 주문하지 않는다.
+
+기본 장 시간은 09:00~17:00(주말 구분 없음)이다. 바로 확인하려면 장 시간을 지금 기준으로 덮어쓴다.
+
+```bash
+OPEN=$(date -v+1M +%H:%M); CLOSE=$(date -v+31M +%H:%M); echo "개장 $OPEN / 폐장 $CLOSE"
+./gradlew bootRun --args="--vstock.bot.market.open-time=$OPEN --vstock.bot.market.close-time=$CLOSE --spring.jpa.show-sql=false" 2>&1 \
+  | tee logs/app.log | grep --line-buffered -E "^[0-9:]{8}  (매수|매도|체결)|개장|폐장|ERROR"
+```
+
+- 개장 전 약 1분은 거래 줄이 안 나오는 게 정상이다. 봇 전체가 분당 약 20번 깨어나고 그중 일부만 주문하므로 10~20초씩 줄이 없는 것도 정상이다.
+- 폐장 전에 Ctrl+C로 끄면 폐장 절차(봇 주문 취소, 기준가 저장, 일별 요약)가 돌지 않는다. 남은 봇 주문은 다음 개장 때 정리된다.
+
+### 장 운영 (`MarketSession`)
+
+1초마다 시각과 엔진 상태를 확인한다(`MarketSessionTicker`). 개장·폐장 처리는 엔진 취소 결과를 기다릴 수 있어 `@Scheduled` 스레드가 아니라 전용 스레드(`market-session`)에서 한다.
+
+| 시점 | 처리 |
+| --- | --- |
+| 개장 | 봇 파라미터 받기·검증·`bot_parameters` 저장 → (엔진 준비 시) 남은 봇 미체결 주문 취소 → 봇 시작 |
+| 장중 엔진 연결 끊김 | 봇만 중지한다. 끊긴 동안에는 엔진에 취소를 보낼 수 없다 |
+| 장중 엔진 다시 준비 | 봇 주문을 엔진을 거쳐 전부 취소하고 봇을 다시 시작한다 |
+| 폐장 | 봇 중지 → 봇 미체결 주문 취소 → 종가(마지막 체결가, 없으면 `stocks.current_price`)를 `stocks.base_price`(다음 날 기준가)로 저장 → 일별 요약 CSV |
+
+미체결 주문 정리는 **봇 주문만** 대상이다. 회원 주문은 건드리지 않는다. `vstock.bot.market-session.auto-run=false`면 자동 운영을 끈다(테스트 설정).
+
+### 의사결정 (`BotDecisionMaker`)
+
+```
+u ~ U(0, 100),  C = 현재가(마지막 체결가)
+매수: 의향가 r = P50 + (50 − u)·step,  r ≥ C 이면 매수.  확률 p = clamp(50 + (P50 − C)/step, 0, 100)%
+매도: 의향가 r = P50 − (50 − u)·step,  r ≤ C 이면 매도.  확률 p = clamp(50 + (C − P50)/step, 0, 100)%
+주문 가격: 매수 = min(r 호가 내림, C + band), 매도 = max(r 호가 올림, C − band) → 가격제한폭(기준가 ±30%) 밖이면 주문 안 함
+수량 = 1 + (확률 p' = min(p, 0.70)로 성공하는 동안 반복), 매도는 매도 가능 수량까지
+```
+
+| 페르소나 | 매수 봇 (P50 / step / 분당 N) | 매도 봇 | band |
+| --- | --- | --- | --- |
+| AGGRESSIVE | 10000 / 10 / 6 | 10000 / 10 / 6 | 60원 |
+| CONSERVATIVE | 9900 / 40 / 1 | 10100 / 40 / 1 | 20원 |
+| MOMENTUM | 10000 / 20 / 3 | 10000 / 20 / 3 | 40원 |
+
+- 호출 간격은 평균 `60/N`초의 지수분포다. 스레드 1개짜리 스케줄러(`BotRunner`)가 모든 봇을 돌린다.
+- 전체 봇 합산 초당 5건을 넘는 주문은 건너뛴다(`OrderRateLimiter`).
+- 파라미터는 하루 1회 개장 때 받는다. 지금은 설정값(`FixedBotParameterProvider`)이고 LLM 호출은 없다. 검증에 실패하면 그 봇의 최근 값을 오늘 날짜로 다시 저장해 쓰고, 최근 값도 없으면 그 봇은 그날 쉰다.
+
+### 주문과 보유 주식
+
+- 주문 저장(매도면 보유 행을 잠그고 매도 가능 수량을 다시 확인해 예약) → **커밋** → 엔진 제출. 회원 주문과 같은 순서다.
+- 체결·엔진 취소 확정·거절·미전송 시 `BotHoldingService`가 `bot_holdings`의 보유·예약 수량을 맞춘다. 검증 지표: 회원과의 거래가 없으면 봇 보유 수량 합은 항상 100,000주다.
+
+### 로그
+
+**실시간 거래 로그** (`vstock.trade`, `logging.level.vstock.trade`: `INFO` 켜짐 / `WARN` 꺼짐, 테스트는 `WARN`)
+
+```
+17:37:05  매수 |  9,920원 x   3주 | 봇   CONSERVATIVE_BUYER  #150    | 의향가 11,438 → 범위로 조정
+17:37:06  매수 | 10,050원 x  10주 | 회원 USER#3              #102
+17:37:06  체결 |  9,920원 x   1주 | CONSERVATIVE_BUYER  #150    ← MOMENTUM_SELLER     #151    | #1
+```
+
+체결 줄의 `#번호`는 엔진 체결 ID, 같은 페르소나의 봇끼리 체결되면 `| 자기체결`이 붙는다.
+
+**시장 검증 CSV** (`vstock.bot.market-log.directory`, 기본 `logs/market`, git 제외)
+
+| 파일 | 컬럼 |
+| --- | --- |
+| `{날짜}/candles.csv` | `minute, open, high, low, close, volume, fill_count` (체결 없는 분도 직전 가격·거래량 0) |
+| `{날짜}/persona_stats.csv` | `minute, persona, buy_orders, sell_orders, bought_quantity, sold_quantity, holding, buy_probability, sell_probability` |
+| `daily_summary.csv` | `date, base_price, close, high, low, volume, fill_count, self_trade_volume, self_trade_ratio`(수량 기준 %) |
+
+### 플레이그라운드
+
+DB 없이 봇 하나의 의사결정을 가상 시간으로 시뮬레이션한다. 현재가는 고정이고 체결은 없다.
+
+```bash
+./gradlew botPlayground -Pprice=9800 -Pmid=10000 -Pstep=20 -Prate=3 -Pband=40 -Pseed=42
+```
+
+| 옵션 | 기본값 | 설명 |
+| --- | --- | --- |
+| `price` | 10000 | 현재가(= 기준가) |
+| `mid` / `step` / `rate` | 10000 / 20 / 3 | P50 / step / 분당 N |
+| `side` | BOTH | `BUY`, `SELL`, `BOTH` |
+| `minutes` | 10 | 시뮬레이션 시간(분) |
+| `holding` | 1000 | 매도 가능 수량 |
+| `band` | 40 (MOMENTUM 설정값) | 주문 가격 범위(원) |
+| `seed` | 무작위 | 출력된 시드로 같은 결과를 재현한다 |
+
+### 테스트
+
+이번에 추가한 봇 테스트는 DB 없이 돈다(`domain/bot/repository`의 기존 Repository 테스트만 MySQL이 필요하다). 플레이그라운드는 `playground` 태그라 `./gradlew test`에서 빠진다.
+
+```bash
+./gradlew test --tests "com.example.vstock.domain.bot.decision.*" --tests "com.example.vstock.domain.bot.entity.*" \
+  --tests "com.example.vstock.domain.bot.service.*" --tests "com.example.vstock.domain.bot.runner.*" \
+  --tests "com.example.vstock.global.log.*" --tests "com.example.vstock.global.common.*" \
+  --tests "com.example.vstock.global.config.*" --tests "com.example.vstock.infra.marketlog.*" \
+  --tests "*OrderCommandServiceBotTest" --tests "*FixedBotParameterProviderTest"
+```

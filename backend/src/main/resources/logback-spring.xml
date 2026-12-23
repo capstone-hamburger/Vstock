@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <!-- 그 밖의 로그(개장·폐장 포함)는 Spring Boot 기본 콘솔 형식 그대로 -->
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+
+    <!-- 실시간 거래 로그(vstock.trade)는 좁은 터미널에서도 한 줄에 들어가도록 시각과 메시지만 찍는다 -->
+    <appender name="TRADE_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss}  %msg%n</pattern>
+            <charset>${CONSOLE_LOG_CHARSET}</charset>
+        </encoder>
+    </appender>
+
+    <logger name="vstock.trade" additivity="false">
+        <appender-ref ref="TRADE_CONSOLE"/>
+    </logger>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

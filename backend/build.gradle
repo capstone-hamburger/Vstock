@@ -1,0 +1,69 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '4.1.2'
+	id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.example'
+version = '0.0.1-SNAPSHOT'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(21)
+	}
+}
+
+configurations {
+	compileOnly {
+		extendsFrom annotationProcessor
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
+	implementation 'org.springframework.boot:spring-boot-starter-security'
+	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.0'
+	runtimeOnly 'com.mysql:mysql-connector-j'
+	compileOnly 'org.projectlombok:lombok'
+	annotationProcessor 'org.projectlombok:lombok'
+
+	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+	useJUnitPlatform {
+		// 수동 확인용 시뮬레이션(botPlayground)은 일반 테스트에서 뺀다
+		excludeTags 'playground'
+	}
+}
+
+// 봇 의사결정을 고정 가격에서 시뮬레이션해 출력한다 (DB 불필요, 가상 시간)
+// 예: ./gradlew botPlayground -Pprice=9800 -Pmid=10000 -Pstep=20 -Prate=3 -Pband=40 -Pseed=42
+// 옵션: price, mid, step, rate, side(BUY/SELL/BOTH), minutes, holding, band, seed
+tasks.register('botPlayground', Test) {
+	group = 'verification'
+	description = '봇 의사결정 수동 확인용 시뮬레이션'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform {
+		includeTags 'playground'
+	}
+	testLogging {
+		showStandardStreams = true
+	}
+	outputs.upToDateWhen { false }
+	['price', 'mid', 'step', 'rate', 'side', 'minutes', 'holding', 'band', 'seed'].each { key ->
+		if (project.hasProperty(key)) {
+			systemProperty "playground.${key}", project.property(key)
+		}
+	}
+}
