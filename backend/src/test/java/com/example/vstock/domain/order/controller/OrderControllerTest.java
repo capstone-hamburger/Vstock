@@ -23,7 +23,6 @@ import com.example.vstock.domain.user.entity.User;
 import com.example.vstock.domain.userstock.entity.UserStock;
 import com.jayway.jsonpath.JsonPath;
 import jakarta.persistence.EntityManager;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.hibernate.SessionEventListener;
@@ -36,13 +35,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.mock.web.MockHttpSession;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest
@@ -67,7 +67,7 @@ class OrderControllerTest {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
-    private SessionCsrf signedIn;
+    private SignedIn signedIn;
     private User user;
     private Stock stock;
 
@@ -101,7 +101,7 @@ class OrderControllerTest {
         em.persist(otherStock);
         persistBuyOrder(otherStock);
 
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session())
+        mockMvc.perform(get("/users/me/orders").with(signedIn)
                         .param("status", "PENDING,COMPLETE").param("stockId", stock.getStockId().toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders.length()").value(2))
@@ -109,7 +109,7 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.orders[0].remainingQuantity").value(0))
                 .andExpect(jsonPath("$.orders[1].orderId").value(pending.getOrderId()))
                 .andExpect(jsonPath("$.nextCursor").value(nullValue()));
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()).param("status", "CANCELED,REJECTED"))
+        mockMvc.perform(get("/users/me/orders").with(signedIn).param("status", "CANCELED,REJECTED"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders.length()").value(2))
                 .andExpect(jsonPath("$.orders[0].orderId").value(rejected.getOrderId()))
@@ -122,7 +122,7 @@ class OrderControllerTest {
         Order middle = persistBuyOrder(stock);
         Order latest = persistBuyOrder(stock);
 
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()).param("size", "2"))
+        mockMvc.perform(get("/users/me/orders").with(signedIn).param("size", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders.length()").value(2))
                 .andExpect(jsonPath("$.orders[0].orderId").value(latest.getOrderId()))
@@ -130,13 +130,13 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.nextCursor").value(middle.getOrderId()));
 
         persistBuyOrder(stock);
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session())
+        mockMvc.perform(get("/users/me/orders").with(signedIn)
                         .param("size", "1").param("cursor", middle.getOrderId().toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders.length()").value(1))
                 .andExpect(jsonPath("$.orders[0].orderId").value(oldest.getOrderId()))
                 .andExpect(jsonPath("$.nextCursor").value(nullValue()));
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()).param("cursor", oldest.getOrderId().toString()))
+        mockMvc.perform(get("/users/me/orders").with(signedIn).param("cursor", oldest.getOrderId().toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders").isEmpty())
                 .andExpect(jsonPath("$.nextCursor").value(nullValue()));
@@ -149,11 +149,11 @@ class OrderControllerTest {
         for (int i = 0; i < 19; i++) {
             persistBuyOrder(stock);
         }
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()))
+        mockMvc.perform(get("/users/me/orders").with(signedIn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders.length()").value(20))
                 .andExpect(jsonPath("$.nextCursor").value(secondOldest.getOrderId()));
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()).param("size", "100"))
+        mockMvc.perform(get("/users/me/orders").with(signedIn).param("size", "100"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders.length()").value(21))
                 .andExpect(jsonPath("$.nextCursor").value(nullValue()));
@@ -166,7 +166,7 @@ class OrderControllerTest {
             "cursor, -1", "cursor, 9223372036854775808", "stockId, 0", "stockId, 0x1"
     })
     void 잘못된_주문_필터는_메시지와_함께_거절한다(String param, String value) throws Exception {
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()).param(param, value))
+        mockMvc.perform(get("/users/me/orders").with(signedIn).param(param, value))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").isNotEmpty());
     }
@@ -182,16 +182,16 @@ class OrderControllerTest {
         Order botOrder = Order.ofBot(bot, stock, OrderType.SELL, 10, 10_000L);
         em.persist(botOrder);
 
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()).param("size", "1"))
+        mockMvc.perform(get("/users/me/orders").with(signedIn).param("size", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders.length()").value(1))
                 .andExpect(jsonPath("$.orders[0].orderId").value(own.getOrderId()))
                 .andExpect(jsonPath("$.nextCursor").value(nullValue()));
         for (Long hiddenOrderId : new Long[] {otherOrder.getOrderId(), botOrder.getOrderId(), Long.MAX_VALUE}) {
-            mockMvc.perform(get("/users/me/orders/{orderId}/trades", hiddenOrderId).session(signedIn.session()))
+            mockMvc.perform(get("/users/me/orders/{orderId}/trades", hiddenOrderId).with(signedIn))
                     .andExpect(status().isNotFound());
         }
-        mockMvc.perform(get("/users/me/orders/{orderId}/trades", own.getOrderId()).session(signedIn.session()))
+        mockMvc.perform(get("/users/me/orders/{orderId}/trades", own.getOrderId()).with(signedIn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orderId").value(own.getOrderId()))
                 .andExpect(jsonPath("$.trades").isEmpty());
@@ -211,7 +211,7 @@ class OrderControllerTest {
         em.persist(Trade.of(stock, 9_998L, 1L, executedAt, pending.getOrderId(), canceled.getOrderId(), null, 1L));
         em.persist(Trade.of(stock, 10_000L, 3L, executedAt, pending.getOrderId(), canceled.getOrderId(), null, 2L));
 
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()))
+        mockMvc.perform(get("/users/me/orders").with(signedIn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders[0].averageFilledPrice").value(nullValue()))
                 .andExpect(jsonPath("$.orders[0].remainingQuantity").value(10))
@@ -244,7 +244,7 @@ class OrderControllerTest {
         em.flush();
         em.clear();
 
-        mockMvc.perform(get("/users/me/orders/{orderId}/trades", own.getOrderId()).session(signedIn.session()))
+        mockMvc.perform(get("/users/me/orders/{orderId}/trades", own.getOrderId()).with(signedIn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orderId").value(own.getOrderId()))
                 .andExpect(jsonPath("$.trades.length()").value(3))
@@ -277,12 +277,13 @@ class OrderControllerTest {
             }
         });
 
-        mockMvc.perform(get("/users/me/orders").session(signedIn.session()))
+        mockMvc.perform(get("/users/me/orders").with(signedIn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orders.length()").value(3))
                 .andExpect(jsonPath("$.orders[0].stockName").value("다중주문종목2"))
                 .andExpect(jsonPath("$.orders[0].averageFilledPrice").value(10_000));
-        assertThat(statements.get()).isEqualTo(2);
+        // 토큰 회원 확인 1번 + 주문 목록 조회 2번
+        assertThat(statements.get()).isEqualTo(3);
     }
 
     private Order persistBuyOrder(Stock orderStock) {
@@ -328,7 +329,7 @@ class OrderControllerTest {
                         .header("Idempotency-Key", "retry-after-lost-response"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         Number orderId = JsonPath.read(original, "$.orderId");
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", orderId)))
+        mockMvc.perform(delete("/orders/{orderId}", orderId).with(signedIn))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELED"));
         em.flush();
         em.clear();
@@ -360,13 +361,13 @@ class OrderControllerTest {
         String fields = "\"type\":\"BUY\",\"quantity\":1,\"price\":10000";
         User other = new User("다른회원", "other-order@test.com", user.getPassword(), 100_000L, 0L);
         em.persist(other);
-        SessionCsrf otherSession = signIn(other.getEmail());
+        SignedIn otherSession = signIn(other.getEmail());
 
         mockMvc.perform(createRequest(fields).header("Idempotency-Key", "Shared"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.userId").value(user.getUserId()));
         mockMvc.perform(createRequest(fields).header("Idempotency-Key", "shared"))
                 .andExpect(status().isCreated());
-        mockMvc.perform(otherSession.withSession(post("/orders")).contentType(MediaType.APPLICATION_JSON)
+        mockMvc.perform(post("/orders").with(otherSession).contentType(MediaType.APPLICATION_JSON)
                         .content(orderBody(fields)).header("Idempotency-Key", "Shared"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.userId").value(other.getUserId()));
 
@@ -383,7 +384,7 @@ class OrderControllerTest {
     }
 
     @Test
-    void 세션이_다른_회원으로_바뀌면_이전_회원의_주문_생성과_취소를_차단한다() throws Exception {
+    void 토큰이_다른_회원으로_바뀌면_이전_회원의_주문_생성과_취소를_차단한다() throws Exception {
         User other = new User("다른회원", "other-order@test.com", user.getPassword(), 100_000L, 0L);
         em.persist(other);
         String fields = "\"type\":\"BUY\",\"quantity\":1,\"price\":10000";
@@ -391,29 +392,17 @@ class OrderControllerTest {
         String expectedUser = other.getUserId().toString();
 
         mockMvc.perform(createRequest(fields).header("X-Expected-User-Id", expectedUser)
-                        .header("Idempotency-Key", "stale-session"))
+                        .header("Idempotency-Key", "stale-token"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("USER_MISMATCH"));
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", resting.getOrderId()))
+        mockMvc.perform(delete("/orders/{orderId}", resting.getOrderId()).with(signedIn)
                         .header("X-Expected-User-Id", expectedUser))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("USER_MISMATCH"));
         assertThat(orderRepository.findAllByUserAndTypeAndStatus(user, OrderType.BUY, OrderStatus.PENDING))
                 .extracting(Order::getOrderId).containsExactly(resting.getOrderId());
 
         mockMvc.perform(createRequest(fields).header("X-Expected-User-Id", user.getUserId().toString())
-                        .header("Idempotency-Key", "stale-session"))
+                        .header("Idempotency-Key", "stale-token"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.userId").value(user.getUserId()));
-    }
-
-    @Test
-    void csrf_조회는_토큰과_현재_세션의_회원_정보를_반환한다() throws Exception {
-        mockMvc.perform(get("/auth/csrf"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.userId").value(nullValue()))
-                .andExpect(jsonPath("$.email").value(nullValue()));
-        mockMvc.perform(get("/auth/csrf").session(signedIn.session()))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.userId").value(user.getUserId()))
-                .andExpect(jsonPath("$.email").value(user.getEmail()))
-                .andExpect(jsonPath("$.token").isString()).andExpect(jsonPath("$.headerName").isString())
-                .andExpect(jsonPath("$.parameterName").isString());
     }
 
     @Test
@@ -422,7 +411,7 @@ class OrderControllerTest {
         Stock other = new Stock("다른종목", Sector.FINANCE, 10_000L);
         em.persist(other);
 
-        mockMvc.perform(signedIn.withSession(post("/orders"))
+        mockMvc.perform(post("/orders").with(signedIn)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"stockId\":%d,\"type\":\"BUY\",\"quantity\":4,\"price\":10000}"
                                 .formatted(other.getStockId())))
@@ -435,7 +424,7 @@ class OrderControllerTest {
         mockMvc.perform(createRequest("\"type\":\"BUY\",\"quantity\":1,\"price\":10000"))
                 .andExpect(status().isConflict());
 
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", order.getOrderId())))
+        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()).with(signedIn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELED"));
 
@@ -450,7 +439,7 @@ class OrderControllerTest {
         mockMvc.perform(createRequest("\"type\":\"SELL\",\"quantity\":1,\"price\":10000"))
                 .andExpect(status().isConflict());
 
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", order.getOrderId())))
+        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()).with(signedIn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELED"));
 
@@ -463,7 +452,7 @@ class OrderControllerTest {
         Stock other = new Stock("미보유종목", Sector.MEDICAL, 10_000L);
         em.persist(other);
 
-        mockMvc.perform(signedIn.withSession(post("/orders"))
+        mockMvc.perform(post("/orders").with(signedIn)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"stockId\":%d,\"type\":\"SELL\",\"quantity\":1,\"price\":10000}"
                                 .formatted(other.getStockId())))
@@ -500,7 +489,7 @@ class OrderControllerTest {
         ReflectionTestUtils.setField(order, "filledQuantity", 3);
         em.persist(order);
 
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", order.getOrderId())))
+        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()).with(signedIn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELED"))
                 .andExpect(jsonPath("$.filledQuantity").value(3));
@@ -516,8 +505,8 @@ class OrderControllerTest {
         User other = new User("다른회원", "other-order@test.com", user.getPassword(), 100_000L, 0L);
         em.persist(other);
 
-        SessionCsrf otherSession = signIn(other.getEmail());
-        mockMvc.perform(otherSession.withSession(delete("/orders/{orderId}", order.getOrderId())))
+        SignedIn otherSession = signIn(other.getEmail());
+        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()).with(otherSession))
                 .andExpect(status().isNotFound());
         assertThat(orderRepository.findById(order.getOrderId()).orElseThrow().getStatus())
                 .isEqualTo(OrderStatus.PENDING);
@@ -529,7 +518,7 @@ class OrderControllerTest {
         Order order = Order.ofBot(bot, stock, OrderType.SELL, 1, 10_000L);
         em.persist(order);
 
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", order.getOrderId())))
+        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()).with(signedIn))
                 .andExpect(status().isNotFound());
     }
 
@@ -540,22 +529,22 @@ class OrderControllerTest {
         ReflectionTestUtils.setField(order, "filledQuantity", 1);
         em.persist(order);
 
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", order.getOrderId())))
+        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()).with(signedIn))
                 .andExpect(status().isConflict());
 
         OrderResponse pending = createOrder(OrderType.BUY, 1);
         orderService.deleteOrder(user.getUserId(), pending.getOrderId());
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", pending.getOrderId())))
+        mockMvc.perform(delete("/orders/{orderId}", pending.getOrderId()).with(signedIn))
                 .andExpect(status().isConflict());
     }
 
     @Test
     void 존재하지_않는_종목과_주문은_404를_반환한다() throws Exception {
-        mockMvc.perform(signedIn.withSession(post("/orders"))
+        mockMvc.perform(post("/orders").with(signedIn)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"stockId\":9223372036854775807,\"type\":\"BUY\",\"quantity\":1,\"price\":10000}"))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(signedIn.withSession(delete("/orders/{orderId}", Long.MAX_VALUE)))
+        mockMvc.perform(delete("/orders/{orderId}", Long.MAX_VALUE).with(signedIn))
                 .andExpect(status().isNotFound());
     }
 
@@ -584,11 +573,11 @@ class OrderControllerTest {
 
     @Test
     void 필수_종목과_본문이_없으면_400을_반환한다() throws Exception {
-        mockMvc.perform(signedIn.withSession(post("/orders"))
+        mockMvc.perform(post("/orders").with(signedIn)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"type\":\"BUY\",\"quantity\":1,\"price\":10000}"))
                 .andExpect(status().isBadRequest());
-        mockMvc.perform(signedIn.withSession(post("/orders"))
+        mockMvc.perform(post("/orders").with(signedIn)
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isBadRequest());
     }
@@ -596,13 +585,13 @@ class OrderControllerTest {
     @Test
     void 로그인하지_않으면_주문_생성과_취소가_거절된다() throws Exception {
         OrderResponse order = createOrder(OrderType.BUY, 1);
-        SessionCsrf anonymous = findCsrf(null);
-
-        mockMvc.perform(anonymous.withSession(post("/orders"))
+        mockMvc.perform(post("/orders")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(orderBody("\"type\":\"BUY\",\"quantity\":1,\"price\":10000")))
                 .andExpect(status().isUnauthorized());
-        mockMvc.perform(anonymous.withSession(delete("/orders/{orderId}", order.getOrderId())))
+        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()).header("Authorization", "Bearer invalid-token"))
                 .andExpect(status().isUnauthorized());
 
         assertThat(orderRepository.findAllByUserAndTypeAndStatus(user, OrderType.BUY, OrderStatus.PENDING))
@@ -628,87 +617,8 @@ class OrderControllerTest {
     }
 
     @Test
-    void 로그인했어도_CSRF_토큰이_없으면_주문_생성과_취소를_거절한다() throws Exception {
-        OrderResponse order = createOrder(OrderType.BUY, 1);
-
-        mockMvc.perform(post("/orders").session(signedIn.session())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(orderBody("\"type\":\"BUY\",\"quantity\":1,\"price\":10000")))
-                .andExpect(status().isForbidden());
-        mockMvc.perform(delete("/orders/{orderId}", order.getOrderId()).session(signedIn.session()))
-                .andExpect(status().isForbidden());
-        assertThat(orderRepository.findAllByUserAndTypeAndStatus(user, OrderType.BUY, OrderStatus.PENDING))
-                .extracting(Order::getOrderId)
-                .containsExactly(order.getOrderId());
-    }
-
-    @Test
-    void 틀린_비밀번호로는_로그인할_수_없다() throws Exception {
-        SessionCsrf anonymous = findCsrf(null);
-        mockMvc.perform(loginRequest(anonymous, user.getEmail(), "incorrect-password"))
-                .andExpect(status().isUnauthorized());
-        mockMvc.perform(anonymous.withSession(delete("/orders/{orderId}", 1)))
-                .andExpect(status().isUnauthorized());
-    }
-
-    @Test
-    void UTF8로_정확히_72바이트인_비밀번호로_로그인할_수_있다() throws Exception {
-        String password = "한".repeat(24);
-        assertThat(password.getBytes(StandardCharsets.UTF_8)).hasSize(72);
-        User boundaryUser = new User("경계값회원", "boundary-order@test.com",
-                passwordEncoder.encode(password), 100_000L, 0L);
-        em.persist(boundaryUser);
-
-        mockMvc.perform(loginRequest(findCsrf(null), boundaryUser.getEmail(), password))
-                .andExpect(status().isNoContent());
-    }
-
-    @Test
-    void UTF8로_73바이트인_비밀번호는_거절하고_로그인하지_않는다() throws Exception {
-        String password = "가".repeat(23) + "abcd";
-        assertThat(password.getBytes(StandardCharsets.UTF_8)).hasSize(73);
-        SessionCsrf anonymous = findCsrf(null);
-
-        mockMvc.perform(loginRequest(anonymous, user.getEmail(), password))
-                .andExpect(status().isBadRequest());
-        mockMvc.perform(anonymous.withSession(delete("/orders/{orderId}", 1)))
-                .andExpect(status().isUnauthorized());
-    }
-
-    @Test
-    void 로그인_URL의_쿼리는_폼_본문이_있어도_거절한다() throws Exception {
-        SessionCsrf anonymous = findCsrf(null);
-
-        mockMvc.perform(anonymous.withSession(post("/auth/login"))
-                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-                        .queryParam("email", "query-only@example.test")
-                        .queryParam("password", "query-only"))
-                .andExpect(status().isBadRequest());
-        mockMvc.perform(loginRequest(anonymous, user.getEmail(), PASSWORD)
-                        .queryParam("email", "query-mixed@example.test"))
-                .andExpect(status().isBadRequest());
-        mockMvc.perform(anonymous.withSession(delete("/orders/{orderId}", 1)))
-                .andExpect(status().isUnauthorized());
-    }
-
-    @Test
-    void 로그인은_URL_인코딩_폼_본문만_받는다() throws Exception {
-        mockMvc.perform(findCsrf(null).withSession(post("/auth/login"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"order-api@test.com\",\"password\":\"unused\"}"))
-                .andExpect(status().isUnsupportedMediaType());
-    }
-
-    @Test
-    void 로그아웃하면_기존_세션이_무효화된다() throws Exception {
-        mockMvc.perform(signedIn.withSession(post("/auth/logout")))
-                .andExpect(status().isNoContent());
-        assertThat(signedIn.session().isInvalid()).isTrue();
-    }
-
-    @Test
     void 기존_회원_ID_경로는_주문을_생성할_수_없다() throws Exception {
-        mockMvc.perform(signedIn.withSession(post("/users/{userId}/orders", user.getUserId()))
+        mockMvc.perform(post("/users/{userId}/orders", user.getUserId()).with(signedIn)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(orderBody("\"type\":\"BUY\",\"quantity\":1,\"price\":10000")))
                 .andExpect(status().isNotFound());
@@ -716,32 +626,13 @@ class OrderControllerTest {
                 .isEmpty();
     }
 
-    private SessionCsrf signIn(String email) throws Exception {
-        SessionCsrf anonymous = findCsrf(null);
-        MvcResult result = mockMvc.perform(loginRequest(anonymous, email, PASSWORD))
-                .andExpect(status().isNoContent())
-                .andReturn();
-        MockHttpSession session = (MockHttpSession) result.getRequest().getSession(false);
-        return findCsrf(session);
-    }
-
-    private MockHttpServletRequestBuilder loginRequest(SessionCsrf csrf, String email, String password) {
-        return csrf.withSession(post("/auth/login"))
-                .characterEncoding(StandardCharsets.UTF_8)
-                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-                .formField("email", email)
-                .formField("password", password);
-    }
-
-    private SessionCsrf findCsrf(MockHttpSession session) throws Exception {
-        MockHttpServletRequestBuilder request = get("/auth/csrf");
-        if (session != null) {
-            request.session(session);
-        }
-        MvcResult result = mockMvc.perform(request).andExpect(status().isOk()).andReturn();
-        String response = result.getResponse().getContentAsString();
-        return new SessionCsrf((MockHttpSession) result.getRequest().getSession(false),
-                JsonPath.read(response, "$.headerName"), JsonPath.read(response, "$.token"));
+    private SignedIn signIn(String email) throws Exception {
+        String response = mockMvc.perform(post("/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"%s\",\"password\":\"%s\"}".formatted(email, PASSWORD)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return new SignedIn(JsonPath.read(response, "$.accessToken"));
     }
 
     private OrderResponse createOrder(OrderType type, int quantity) {
@@ -750,7 +641,7 @@ class OrderControllerTest {
     }
 
     private MockHttpServletRequestBuilder createRequest(String fields) {
-        return signedIn.withSession(post("/orders"))
+        return post("/orders").with(signedIn)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(orderBody(fields));
     }
@@ -759,10 +650,13 @@ class OrderControllerTest {
         return "{\"stockId\":" + stock.getStockId() + "," + fields + "}";
     }
 
-    private record SessionCsrf(MockHttpSession session, String csrfHeader, String csrfToken) {
+    /** 로그인해 받은 액세스 토큰을 {@code Authorization: Bearer} 헤더로 붙인다. */
+    private record SignedIn(String accessToken) implements RequestPostProcessor {
 
-        MockHttpServletRequestBuilder withSession(MockHttpServletRequestBuilder request) {
-            return request.session(session).header(csrfHeader, csrfToken);
+        @Override
+        public MockHttpServletRequest postProcessRequest(MockHttpServletRequest request) {
+            request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken);
+            return request;
         }
     }
 }
