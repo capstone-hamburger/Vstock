@@ -47,7 +47,7 @@ src/
 ├── presentation.mjs      # 발표용 가상 데이터
 ├── hooks.js              # 종목·현재가·봉 데이터 훅 (REST 스냅샷 + SSE 변경분)
 ├── api/
-│   ├── client.mjs        # fetch, 세션 쿠키, CSRF 토큰
+│   ├── client.mjs        # fetch, 액세스 토큰(JWT) 저장·Bearer 헤더
 │   ├── vstock.mjs        # 백엔드 엔드포인트와 응답 변환
 │   ├── stream.mjs        # SSE(/stream) 구독
 │   └── pending-apis.mjs  # 아직 없는 API 목록 (화면의 준비 상태 표시에 사용)
@@ -64,9 +64,10 @@ src/
 
 | 기능 | 요청 | 비고 |
 | --- | --- | --- |
-| CSRF 토큰·회원 | `GET /auth/csrf` → `{token, headerName, userId, email}` | 비로그인 상태에서는 `userId`와 `email`이 모두 `null`. 주문 요청의 403은 같은 회원의 토큰을 갱신한 뒤 한 번 재시도 |
-| 로그인 | `POST /auth/login` (`email`, `password`, URL 인코딩 폼) | 성공 204, 실패 401. 세션 쿠키(JSESSIONID) |
-| 로그아웃 | `POST /auth/logout` | 204 |
+| 회원가입 | `POST /users` `{email, password, name}` | 201. 이미 가입한 이메일 409, 입력 오류 400. 가입 후 같은 이메일·비밀번호로 바로 로그인 |
+| 로그인 | `POST /auth/login` `{email, password}` (JSON) → `{accessToken, tokenType, expiresIn, userId, email}` | 실패 401. 토큰은 `localStorage`(`vstock-access-token`)에 만료 시각과 함께 저장해 탭끼리 공유 |
+| 내 정보 | `GET /users/me` | 저장된 토큰이 지금 회원의 것인지 확인. 새로고침 후 로그인 복원에 사용 |
+| 로그아웃 | 서버 호출 없음 | 이 회원의 토큰만 지운다. 다른 탭이 다른 계정으로 로그인했으면 그 토큰은 남긴다 |
 | 종목 | `GET /stocks/{stockId}` → `{stockId, name, sector, currentPrice}` | 종목 식별자는 숫자 `stockId` |
 | 차트 | `GET /stocks/{stockId}/candles?interval=&limit=` | 간격 `1m, 10m, 1h, 1d, 1M`. 화면은 120개 요청(서버 기본 300, 최대 1000) |
 | 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 결과 확인이 필요하면 같은 요청 본문과 `Idempotency-Key`로 재전송. 201 + 주문. 잔고·보유 부족 409 |
@@ -75,6 +76,8 @@ src/
 | 주문별 체결 | `GET /users/me/orders/{orderId}/trades` → `{orderId, trades}` | 주문 행을 펼치면 시각·가격·수량을 보여 준다 |
 | 현재가 | `SSE price:{stockId}` (`/stream?topics=...`) | `{stockId, price, quantity, executedAt}` |
 | 봉 | `SSE candles:{stockId}:{interval}` | 같은 `time`의 봉을 교체. REST 응답 `seq` 이하 메시지는 버린다 |
+
+인증이 필요한 요청(주문, 내 주문·체결, 내 정보)에만 `Authorization: Bearer {accessToken}`을 싣는다. 종목·차트·스트림 같은 공개 조회에는 싣지 않는다(만료된 토큰을 보내면 공개 API도 401이 된다). 401을 받거나 만료 시각이 지나면 토큰을 지우고 로그인 화면으로 돌아간다. 다른 탭이 다른 계정으로 로그인하면 기존 탭은 주문을 보내지 않고 다시 로그인을 요청한다.
 
 주문 상태는 `PENDING`(미체결·부분 체결) · `COMPLETE`(체결 완료) · `CANCELED`(취소) · `REJECTED`(주문 거부)로 표시한다. 전일 종가와 당일 고가·저가·거래량은 일봉(`interval=1d&limit=2`)에서 KST 기준으로 계산하고, 현재가 메시지로 갱신한다. 스트림이 다시 연결되면 종목과 차트를 REST로 다시 받는다.
 
