@@ -1,6 +1,5 @@
 // 화면에 필요하지만 백엔드에 아직 없는 API. 준비 상태 표시와 README의 요청 목록이 이 값을 함께 쓴다.
 export const pendingApis = {
-  signup: {method: 'POST', path: '/auth/signup', purpose: '회원가입'},
   stockList: {method: 'GET', path: '/stocks', purpose: '종목 목록 (현재는 /stocks/{id}를 1번부터 차례로 조회)'},
   account: {method: 'GET', path: '/users/me/account', purpose: '잔고·예약금·평가액'},
   holdings: {method: 'GET', path: '/users/me/stocks', purpose: '보유 종목과 평균 매입가'},
