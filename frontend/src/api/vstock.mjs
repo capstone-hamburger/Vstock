@@ -81,31 +81,54 @@ export function dailyStats(stock, dailyCandles, now = Date.now()) {
 export function createVstockApi(client) {
   const {request} = client;
 
+  /** POST /auth/login. 받은 액세스 토큰을 저장하고 토큰의 회원({userId, email})을 반환한다. */
   async function login(email, password) {
+    let data;
     try {
-      await request('/auth/login', {method: 'POST', form: {email, password}});
+      data = await request('/auth/login', {method: 'POST', json: {email, password}});
     } catch (error) {
       if (error.status === 401) throw new ApiError('이메일 또는 비밀번호가 맞지 않아요.', 401);
-      if (error.status === 400) throw new ApiError('비밀번호가 너무 길어요. 다시 확인해 주세요.', 400);
+      if (error.status === 400) throw new ApiError('이메일과 비밀번호를 입력해 주세요.', 400);
       throw error;
-    } finally {
-      // 로그인 성공 시 세션 ID와 CSRF 토큰이 바뀐다.
-      client.clearCsrf();
+    }
+    return client.saveToken(data);
+  }
+
+  /** POST /users. 가입만 하고 로그인은 하지 않는다. */
+  async function signup({email, password, name}) {
+    try {
+      const data = await request('/users', {method: 'POST', json: {email, password, name}});
+      if (!positiveId(data?.userId)) throw new ApiError('회원가입 응답을 읽지 못했어요.');
+      return data;
+    } catch (error) {
+      if (error.status === 409) throw new ApiError('이미 가입된 이메일이에요.', 409);
+      if (error.status === 400) {
+        throw new ApiError('입력값을 확인해 주세요. 비밀번호는 8자 이상 72바이트 이하, 이름은 20자 이하예요.', 400);
+      }
+      throw error;
     }
   }
 
+  /**
+   * GET /users/me로 저장된 토큰의 회원을 확인한다. expected에 userId가 있으면 ID로, 없으면 이메일로 비교한다.
+   */
   async function fetchSession(expected) {
-    const {userId, email} = await client.fetchCsrf();
-    if (userId === null) throw new ApiError('로그인이 필요해요.', 401);
+    const token = client.currentToken();
+    if (!token) throw new ApiError('로그인이 필요해요.', 401);
+    const me = await request('/users/me', {auth: true});
+    if (!positiveId(me?.userId) || typeof me.email !== 'string' || me.email.trim() === '' || me.userId !== token.userId) {
+      throw new ApiError('서버에서 로그인 계정을 확인하지 못했어요.');
+    }
+    const {userId, email} = me;
     if (expected.userId !== undefined ? userId !== expected.userId : email.toLowerCase() !== expected.email.toLowerCase()) {
       throw sessionChanged();
     }
     return {userId, email};
   }
 
+  /** 서버는 토큰을 저장하지 않으므로 로그아웃은 이 회원의 토큰을 지우는 것이다. */
   async function logout(session) {
-    try { await request('/auth/logout', {method: 'POST', session}); }
-    finally { client.clearCsrf(); }
+    client.clearToken(session);
   }
 
   async function fetchStock(stockId) {
@@ -163,7 +186,7 @@ export function createVstockApi(client) {
   }
 
   /**
-   * GET /users/me/orders. 최신순 커서 페이지. 회원은 서버가 세션에서 정하고, 화면이 아는 회원과 같은지는
+   * GET /users/me/orders. 최신순 커서 페이지. 회원은 서버가 토큰에서 정하고, 화면이 아는 회원과 같은지는
    * 요청 전후로 확인한다(client.request의 session 규칙). status는 문자열 하나나 배열.
    */
   async function fetchMyOrders({status, stockId, cursor, size = ORDER_PAGE_SIZE} = {}, session) {
@@ -213,5 +236,5 @@ export function createVstockApi(client) {
     }
   }
 
-  return {login, logout, fetchSession, clearCsrf: client.clearCsrf, fetchStock, fetchStocks, fetchCandles, createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades};
+  return {login, signup, logout, fetchSession, fetchStock, fetchStocks, fetchCandles, createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades};
 }

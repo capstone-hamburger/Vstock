@@ -1,17 +1,31 @@
 import React, {useState} from 'react';
 import {Icon} from '../components/common.jsx';
-import {pendingApis} from '../api/pending-apis.mjs';
 
-/** 로그인 화면. 서버는 이메일·비밀번호를 URL 인코딩 폼으로 받는다(POST /auth/login). 회원가입 API는 아직 없다. */
-export default function Login({onLogin, error, setError}) {
+const utf8Bytes = value => new TextEncoder().encode(value).length;
+
+/**
+ * 로그인·회원가입 화면. 로그인은 POST /auth/login(JSON)으로 액세스 토큰을 받고,
+ * 회원가입은 POST /users로 가입한 뒤 같은 이메일·비밀번호로 바로 로그인한다.
+ */
+export default function Login({onLogin, onSignup, error, setError}) {
   const [mode, setMode] = useState('login'), [busy, setBusy] = useState(false);
-  async function submit(event) {
-    event.preventDefault(); if (busy) return;
-    const {email, password} = Object.fromEntries(new FormData(event.currentTarget));
+  async function run(task) {
     setBusy(true); setError('');
-    try { await onLogin(email, password); }
+    try { await task(); }
     catch (err) { setError(err.message); }
     finally { setBusy(false); }
+  }
+  function submit(event) {
+    event.preventDefault(); if (busy) return;
+    const {email, password} = Object.fromEntries(new FormData(event.currentTarget));
+    run(() => onLogin(email.trim(), password));
+  }
+  function register(event) {
+    event.preventDefault(); if (busy) return;
+    const {name, email, password, passwordConfirm} = Object.fromEntries(new FormData(event.currentTarget));
+    if (password !== passwordConfirm) { setError('비밀번호가 서로 달라요.'); return; }
+    if (utf8Bytes(password) > 72) { setError('비밀번호가 너무 길어요. 영문 기준 72자, 한글 기준 24자까지 쓸 수 있어요.'); return; }
+    run(() => onSignup({name: name.trim(), email: email.trim(), password}));
   }
   return <div className="auth-page">
     <header className="auth-header"><a className="brandline" href="#exchange">V<span>stock</span></a><span className="pill">CAPSTONE DESIGN</span></header>
@@ -22,14 +36,21 @@ export default function Login({onLogin, error, setError}) {
       </section>
       <section className="auth-card"><span className="eyebrow">WELCOME TO VSTOCK</span>
         <h2>{mode === 'login' ? '반가워요, 투자자님' : '새로운 투자를 시작해요'}</h2>
-        <p>{mode === 'login' ? '로그인하고 나의 시장을 이어가세요.' : '회원가입은 서버 준비 후 열려요.'}</p>
+        <p>{mode === 'login' ? '로그인하고 나의 시장을 이어가세요.' : '가입하면 가상 자금 1,000만 원으로 시작해요.'}</p>
         <div className="auth-tabs"><button className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setError(''); }} disabled={busy}>로그인</button><button className={mode === 'register' ? 'active' : ''} onClick={() => { setMode('register'); setError(''); }} disabled={busy}>회원가입</button></div>
         {mode === 'login' ? <form onSubmit={submit}>
-          <label className="form-field"><span>이메일</span><div className="input-shell"><input name="email" type="email" autoComplete="username" required maxLength="255" placeholder="you@example.com" disabled={busy}/></div></label>
+          <label className="form-field"><span>이메일</span><div className="input-shell"><input name="email" type="email" autoComplete="username" required maxLength="100" placeholder="you@example.com" disabled={busy}/></div></label>
           <label className="form-field"><span>비밀번호</span><div className="input-shell"><input name="password" type="password" autoComplete="current-password" required maxLength="72" placeholder="비밀번호를 입력해 주세요" disabled={busy}/></div></label>
           {error && <div className="form-error" role="alert">{error}</div>}
           <button className="button primary auth-submit" disabled={busy}>{busy ? '연결하고 있어요…' : '로그인'}</button>
-        </form> : <div className="form-error" role="status">회원가입 API(<code>{pendingApis.signup.method} {pendingApis.signup.path}</code>)가 아직 없어요. 지금은 관리자가 만든 계정으로 로그인해 주세요.</div>}
+        </form> : <form onSubmit={register}>
+          <label className="form-field"><span>이름</span><div className="input-shell"><input name="name" type="text" autoComplete="nickname" required maxLength="20" placeholder="화면에 표시할 이름" disabled={busy}/></div></label>
+          <label className="form-field"><span>이메일</span><div className="input-shell"><input name="email" type="email" autoComplete="email" required maxLength="100" placeholder="you@example.com" disabled={busy}/></div></label>
+          <label className="form-field"><span>비밀번호</span><div className="input-shell"><input name="password" type="password" autoComplete="new-password" required minLength="8" maxLength="72" placeholder="8자 이상" disabled={busy}/></div></label>
+          <label className="form-field"><span>비밀번호 확인</span><div className="input-shell"><input name="passwordConfirm" type="password" autoComplete="new-password" required minLength="8" maxLength="72" placeholder="비밀번호를 한 번 더 입력해 주세요" disabled={busy}/></div></label>
+          {error && <div className="form-error" role="alert">{error}</div>}
+          <button className="button primary auth-submit" disabled={busy}>{busy ? '가입하고 있어요…' : '가입하고 시작하기'}</button>
+        </form>}
         <div className="auth-or"><span>또는</span></div>
         <a className="button secondary auth-submit" href="?presentation=1">발표용 화면 보기 (가상 데이터) <Icon name="arrow" size={16}/></a>
         <p className="auth-note">모든 가격과 자금은 교육용 가상 데이터예요.</p>
