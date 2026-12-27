@@ -205,3 +205,4 @@ body:has(.auth-page){padding-bottom:0}.auth-page{min-height:100dvh;background:li
   .orders-table .table-stock>span{min-width:0;overflow-wrap:anywhere}
   .trade-list{padding:10px 12px;font-size:12px}
 }
+.equity-range{margin-top:0;padding-bottom:18px}
