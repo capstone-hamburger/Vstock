@@ -464,3 +464,26 @@ test('목록에 없는 값은 주문 응답 규칙으로 채운다 (끝난 주�
   assert.equal(canceled.cancelable, null);
   assert.equal(toOrder({...summary, status: 'REJECTED', remainingQuantity: 0, averageFilledPrice: null}).averagePrice, null);
 });
+
+test('대회 목록과 순위표를 화면 형태로 바꾸고 로그인했으면 토큰을 싣는다', async () => {
+  const competition = {competitionId: 'MONTHLY-2026-12-01', period: 'MONTHLY', months: 1, label: '1개월 투자대회', status: 'ACTIVE',
+    startDate: '2026-12-01', endDate: '2026-12-31', participantCount: 3};
+  const {fetcher, calls} = fakeServer({
+    'GET /competitions': () => ({body: {competitions: [competition]}}),
+    'GET /competitions/MONTHLY-2026-12-01/leaderboard': () => ({body: {competition, cohort: 'LATE', cohortCount: 1,
+      entries: [{rank: 1, name: '나', cohort: 'LATE', totalAsset: 1010000, baseAsset: 1000000, returnRate: 1.0, tradingDays: 2, me: true}],
+      me: {rank: 1, name: '나', cohort: 'LATE', totalAsset: 1010000, baseAsset: 1000000, returnRate: 1.0, tradingDays: 2, me: true}}}),
+  });
+  const vstock = signedInApi(fetcher);
+  assert.deepEqual(await vstock.fetchCompetitions(), [{id: 'MONTHLY-2026-12-01', months: 1, label: '1개월 투자대회', status: 'active',
+    startDate: '2026-12-01', endDate: '2026-12-31', participantCount: 3}]);
+  assert.equal(calls[0].headers.Authorization, undefined);
+  const board = await vstock.fetchLeaderboard('MONTHLY-2026-12-01', {cohort: 'late'}, account);
+  assert.ok(calls[1].path.includes('cohort=LATE'));
+  assert.equal(calls[1].headers.Authorization, 'Bearer jwt-1');
+  assert.deepEqual(board.rows.map(r => [r.rank, r.cohort, r.returnPct, r.equity, r.days, r.isUser]), [[1, 'late', 1, 1010000, 2, true]]);
+  assert.equal(board.me.cohort, 'late');
+  await vstock.fetchLeaderboard('MONTHLY-2026-12-01', {}, null);
+  assert.equal(calls[2].headers.Authorization, undefined);
+  assert.ok(calls[2].path.includes('cohort=OFFICIAL'));
+});

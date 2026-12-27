@@ -85,6 +85,25 @@ export function toEquityPoint(response) {
     profit: safeInt(response.profit), returnRate: rate(response.returnRate)};
 }
 
+/** GET /competitions의 대회 → 화면용 대회. */
+export function toCompetition(response) {
+  return {
+    id: response.competitionId, months: response.months, label: response.label,
+    status: response.status === 'ENDED' ? 'ended' : 'active',
+    startDate: response.startDate, endDate: response.endDate, participantCount: safeInt(response.participantCount),
+  };
+}
+
+/** 순위표 한 줄 → 화면용 줄. 발표용 데이터(presentation.mjs)와 같은 형태다. */
+export function toLeaderboardRow(response) {
+  return {
+    entry: `${response.cohort}-${response.rank}-${response.name}`, rank: safeInt(response.rank), name: response.name ?? '',
+    cohort: response.cohort === 'LATE' ? 'late' : 'official', returnPct: rate(response.returnRate),
+    equity: safeInt(response.totalAsset), baseAsset: safeInt(response.baseAsset), days: safeInt(response.tradingDays),
+    isUser: response.me === true,
+  };
+}
+
 const toLevels = levels => Array.isArray(levels)
   ? levels.filter(level => Number.isSafeInteger(level?.price) && Number.isSafeInteger(level?.quantity))
     .map(level => ({price: level.price, quantity: level.quantity}))
@@ -269,6 +288,36 @@ export function createVstockApi(client) {
     });
   }
 
+  /** GET /competitions. 오늘 진행 중인 대회, 주기가 짧은 순서. */
+  async function fetchCompetitions() {
+    const data = await request('/competitions');
+    if (!data || !Array.isArray(data.competitions) || !data.competitions.every(c => typeof c?.competitionId === 'string')) {
+      throw new ApiError('대회 목록 응답을 읽지 못했어요.');
+    }
+    return data.competitions.map(toCompetition);
+  }
+
+  /**
+   * GET /competitions/{id}/leaderboard. cohort는 'official' | 'late'.
+   * session을 넘기면 토큰을 실어 본인 줄(me)을 함께 받는다. 다른 구분에 있어도 me는 온다.
+   */
+  async function fetchLeaderboard(competitionId, {cohort = 'official', size = 50} = {}, session = null) {
+    const query = new URLSearchParams({cohort: cohort === 'late' ? 'LATE' : 'OFFICIAL', size: String(size)});
+    try {
+      const data = await request(`/competitions/${encodeURIComponent(competitionId)}/leaderboard?${query}`, session ? {session} : {});
+      if (!data || !Array.isArray(data.entries) || data.competition?.competitionId !== competitionId) {
+        throw new ApiError('대회 순위 응답을 읽지 못했어요.');
+      }
+      return {
+        competition: toCompetition(data.competition), cohortCount: safeInt(data.cohortCount),
+        rows: data.entries.map(toLeaderboardRow), me: data.me ? toLeaderboardRow(data.me) : null,
+      };
+    } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      throw error;
+    }
+  }
+
   /** POST /users/me/stream-tickets. 주문 알림 스트림(/stream?ticket=)에 한 번 쓰는 30초짜리 티켓. */
   async function createStreamTicket(session) {
     try {
@@ -372,5 +421,6 @@ export function createVstockApi(client) {
   return {
     login, signup, logout, fetchSession, fetchStock, fetchStocks, fetchCompany, fetchOrderBook, fetchCandles,
     createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades, fetchAccount, fetchEquityHistory, createStreamTicket,
+    fetchCompetitions, fetchLeaderboard,
   };
 }
