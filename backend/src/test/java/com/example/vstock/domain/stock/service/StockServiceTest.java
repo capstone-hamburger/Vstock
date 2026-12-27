@@ -190,6 +190,7 @@ class StockServiceTest {
         assertThat(response.name()).isEqualTo("테스트종목");
         assertThat(response.sector()).isEqualTo(Sector.IT);
         assertThat(response.currentPrice()).isEqualTo(10_000L);
+        assertThat(response.basePrice()).isEqualTo(10_000L);
     }
 
     @Test
@@ -198,6 +199,20 @@ class StockServiceTest {
         latestPriceStore.update(1L, 10_700L, Instant.parse("2026-10-27T00:00:00Z"));
 
         assertThat(stockService.findStockById(1L).currentPrice()).isEqualTo(10_700L);
+    }
+
+    @Test
+    void 종목_목록은_ID_순서로_최근_체결가와_기준가를_돌려준다() {
+        Stock first = new Stock("첫째", Sector.IT, 10_000L, 9_800L);
+        Stock second = new Stock("둘째", Sector.FINANCE, 5_000L);
+        ReflectionTestUtils.setField(first, "stockId", 1L);
+        ReflectionTestUtils.setField(second, "stockId", 2L);
+        when(stockRepository.findAll(org.springframework.data.domain.Sort.by("stockId"))).thenReturn(List.of(first, second));
+        latestPriceStore.update(2L, 5_100L, Instant.parse("2026-10-27T00:00:00Z"));
+
+        assertThat(stockService.findStocks().stocks()).containsExactly(
+                new StockResponse(1L, "첫째", Sector.IT, 10_000L, 9_800L),
+                new StockResponse(2L, "둘째", Sector.FINANCE, 5_100L, 5_000L));
     }
 
     @Test
