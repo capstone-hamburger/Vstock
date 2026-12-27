@@ -63,11 +63,13 @@ class MarketSessionTest {
     private final LatestPriceStore latestPriceStore = new LatestPriceStore();
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final MarketLogRecorder recorder = mock(MarketLogRecorder.class);
+    private final org.springframework.context.ApplicationEventPublisher events =
+            mock(org.springframework.context.ApplicationEventPublisher.class);
     private final AtomicBoolean running = new AtomicBoolean();
 
     private final MarketSession session = new MarketSession(clock, properties.market().toRules(), properties,
             stockRepository, botRepository, botParameterService, botOrderService, botRunner, gateway,
-            latestPriceStore, recorder, transactionManager);
+            latestPriceStore, recorder, transactionManager, events);
 
     private final Stock stock = new Stock("테스트종목", Sector.IT, 10_000L, 10_000L);
     private final Bot buyer = bot(1L, Persona.AGGRESSIVE, BotSide.BUYER);
@@ -230,6 +232,8 @@ class MarketSessionTest {
         order.verify(botOrderService).cancelAllOrders(STOCK_ID);
         order.verify(transactionManager).commit(any());
         assertThat(stock.getBasePrice()).isEqualTo(9_480L);
+        verify(events).publishEvent(new com.example.vstock.domain.bot.event.MarketClosedEvent(
+                TODAY_CLOSE.toLocalDate(), STOCK_ID, 9_480L));
     }
 
     @Test
