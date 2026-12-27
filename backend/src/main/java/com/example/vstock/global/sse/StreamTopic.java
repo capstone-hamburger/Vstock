@@ -30,6 +30,17 @@ public final class StreamTopic {
     }
 
     /** 종목의 봉 갱신 토픽. intervalCode는 {@code 1m}, {@code 10m}, {@code 1h}, {@code 1d}, {@code 1M} 중 하나다. */
+    /** {@code orderbook:} 토픽의 접두어. */
+    public static final String ORDERBOOK_PREFIX = "orderbook:";
+
+    /** {@code orderbook:{stockId}} 토픽의 종목 ID. 형식이 다르면 예외. */
+    public static long parseOrderbookStockId(String topic) {
+        if (!topic.startsWith(ORDERBOOK_PREFIX)) {
+            throw new IllegalArgumentException("호가 토픽이 아닙니다: " + topic);
+        }
+        return Long.parseLong(topic.substring(ORDERBOOK_PREFIX.length()));
+    }
+
     public static String stockCandle(Long stockId, String intervalCode) {
         if (intervalCode == null || intervalCode.isBlank()) {
             throw new IllegalArgumentException("intervalCode은(는) 비어 있을 수 없습니다.");
