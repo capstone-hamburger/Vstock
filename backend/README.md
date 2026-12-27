@@ -312,6 +312,10 @@ com.example.vstock
 
 `GET /stocks/{stockId}`는 [종목 스냅샷](#실시간-스트림-sse)을 사용한다. 주문 접수·취소는 시세를 바꾸지 않는다.
 
+`GET /stocks`는 전체 종목을 종목 ID 오름차순으로 반환한다: `{"stocks": [{"stockId", "name", "sector", "currentPrice", "basePrice"}]}`. 종목 하나의 응답(`GET /stocks/{stockId}`)도 같은 필드다.
+
+- `basePrice`(기준가): 장중에는 직전 폐장의 종가(전일 종가)이고 가격제한폭(±30%)의 기준이다. 폐장하면 그날 종가로 바뀐다. 등락률은 `(currentPrice - basePrice) / basePrice`로 계산할 수 있다.
+
 ### 주문 응답과 확인 방법
 
 - 잘못된 입력: `400 Bad Request`
