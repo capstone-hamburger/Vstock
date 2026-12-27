@@ -44,6 +44,14 @@ public class Stock extends BaseTimeEntity {
     @Column(nullable = false)
     private Long basePrice;
 
+    // 종목 코드(예: VSTK). 화면 표시용이라 비어 있을 수 있다.
+    @Column(unique = true, length = 10)
+    private String symbol;
+
+    // 기업 소개 문구. 비어 있으면 화면이 준비 중으로 표시한다.
+    @Column(columnDefinition = "TEXT")
+    private String description;
+
     /** 기준가를 현재가와 같게 둔다(신규 상장 종목). */
     public Stock(String name, Sector sector, Long currentPrice) {
         this(name, sector, currentPrice, currentPrice);
@@ -57,6 +65,15 @@ public class Stock extends BaseTimeEntity {
         this.sector = sector;
         this.currentPrice = currentPrice;
         this.basePrice = basePrice;
+    }
+
+    /** 종목 코드와 기업 소개를 정한다. 코드는 영문 대문자·숫자 1~10자다. */
+    public void updateProfile(String symbol, String description) {
+        if (symbol != null && !symbol.matches("[A-Z0-9]{1,10}")) {
+            throw new IllegalArgumentException("종목 코드는 영문 대문자·숫자 1~10자여야 합니다. symbol=" + symbol);
+        }
+        this.symbol = symbol;
+        this.description = description;
     }
 
     /** 폐장 때 종가를 다음 날 기준가로 저장한다. */

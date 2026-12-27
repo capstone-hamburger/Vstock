@@ -2,6 +2,7 @@ package com.example.vstock.domain.stock.controller;
 
 import com.example.vstock.domain.stock.dto.FindCandleListResponse;
 import com.example.vstock.domain.stock.dto.FindStockListResponse;
+import com.example.vstock.domain.stock.dto.StockProfileResponse;
 import com.example.vstock.domain.stock.dto.StockResponse;
 import com.example.vstock.domain.stock.service.StockService;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +30,12 @@ public class StockController {
     @GetMapping("/stocks/{stockId}")
     public StockResponse findStock(@PathVariable Long stockId) {
         return stockService.findStockById(stockId);
+    }
+
+    /** 기업 소개(종목 코드, 섹터, 소개 문구). */
+    @GetMapping("/stocks/{stockId}/profile")
+    public StockProfileResponse findStockProfile(@PathVariable Long stockId) {
+        return stockService.findStockProfile(stockId);
     }
 
     /**

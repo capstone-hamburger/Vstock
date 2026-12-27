@@ -30,6 +30,17 @@ public final class StreamTopic {
     }
 
     /** 종목의 봉 갱신 토픽. intervalCode는 {@code 1m}, {@code 10m}, {@code 1h}, {@code 1d}, {@code 1M} 중 하나다. */
+    /** {@code orders:} 토픽의 접두어. 회원 본인 주문 알림이라 {@link #parse}로는 구독할 수 없고 스트림 티켓으로만 연다. */
+    public static final String USER_ORDERS_PREFIX = "orders:";
+
+    /** 회원 본인의 주문 변경 알림 토픽. */
+    public static String userOrders(Long userId) {
+        if (userId == null || userId <= 0) {
+            throw new IllegalArgumentException("userId은(는) 양수여야 합니다.");
+        }
+        return USER_ORDERS_PREFIX + userId;
+    }
+
     /** {@code orderbook:} 토픽의 접두어. */
     public static final String ORDERBOOK_PREFIX = "orderbook:";
 

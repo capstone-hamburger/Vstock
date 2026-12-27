@@ -30,6 +30,9 @@ public class LocalDataInitializer implements ApplicationRunner {
 
     // 임시값
     private static final String SEED_STOCK_NAME = "브이스톡";
+    private static final String SEED_STOCK_SYMBOL = "VSTK";
+    private static final String SEED_STOCK_DESCRIPTION = "브이스톡은 모의투자 플랫폼 Vstock의 교육용 가상 IT 기업입니다. "
+            + "투자자들의 주문만으로 가격이 정해지는 시장을 운영하며, 실제 기업이나 실제 주가와는 관계가 없습니다.";
     private static final Sector SEED_STOCK_SECTOR = Sector.IT;
     // 초기 현재가이자 첫날 기준가
     private static final long INITIAL_STOCK_PRICE = 10_000L;
@@ -52,7 +55,9 @@ public class LocalDataInitializer implements ApplicationRunner {
             log.info("시드 데이터: 종목이 이미 있어 건너뜁니다.");
             return;
         }
-        stockRepository.save(new Stock(SEED_STOCK_NAME, SEED_STOCK_SECTOR, INITIAL_STOCK_PRICE, INITIAL_STOCK_PRICE));
+        Stock stock = new Stock(SEED_STOCK_NAME, SEED_STOCK_SECTOR, INITIAL_STOCK_PRICE, INITIAL_STOCK_PRICE);
+        stock.updateProfile(SEED_STOCK_SYMBOL, SEED_STOCK_DESCRIPTION);
+        stockRepository.save(stock);
         log.info("시드 데이터: 종목 1개를 삽입했습니다.");
     }
 

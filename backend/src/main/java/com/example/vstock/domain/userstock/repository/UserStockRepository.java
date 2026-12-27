@@ -20,4 +20,8 @@ public interface UserStockRepository extends JpaRepository<UserStock, Long> {
             order by s.stockId asc
             """)
     List<UserStock> findAllHoldingsByUserId(@Param("userId") Long userId);
+
+    /** 모든 회원의 수량이 남은 보유 종목. 회원·종목을 함께 읽는다. */
+    @Query("select us from UserStock us join fetch us.user join fetch us.stock where us.quantity > 0")
+    List<UserStock> findAllHoldings();
 }

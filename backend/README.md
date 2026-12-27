@@ -267,6 +267,17 @@ com.example.vstock
 - `reservedCash`: 미체결 매수 주문의 가격 × 남은 수량 합계, `availableCash = balance - reservedCash`
 - `totalAsset = balance + stockValuation`, `profit = totalAsset - investment`, `returnRate = profit / investment × 100` (원금이 0이면 0)
 
+### 일별 자산 기록 `GET /users/me/equity-history?days=30`
+
+```json
+{"history": [{"date": "2026-12-27", "balance": 900000, "stockValuation": 150000, "totalAsset": 1050000,
+              "investment": 1000000, "profit": 50000, "returnRate": 5.00}]}
+```
+
+- 폐장할 때(`MarketSession` → `MarketClosedEvent`) 모든 회원의 그날 자산을 종가로 평가해 `user_asset_snapshots`에 저장한다. 같은 날 다시 폐장하면(장중 재시작 등) 덮어쓴다.
+- 최근 `days`일(오늘 포함, 기본 30, 1~365) 기록을 날짜 오름차순으로 준다. 폐장한 날만 있고, 오늘 장중 값은 계좌 요약(`/users/me/account`)으로 본다.
+- 가입한 날은 폐장 전까지 기록이 없어 빈 배열이다.
+
 ## 주문 API
 
 주문자 ID는 액세스 토큰으로 인증한 `@AuthenticationPrincipal`에서 가져온다. 취소는 로그인 회원이 소유한 주문으로 조회 범위를 제한한다.
@@ -308,6 +319,10 @@ com.example.vstock
 
 주문 접수·취소는 실제 잔고와 보유 수량을 증감하지 않는다. 예약은 `PENDING` 주문의 `quantity - filledQuantity`로 계산한다. 실제 잔고·보유 수량·체결 수량은 엔진 체결이 정산될 때 바뀐다([체결 엔진 연동](#체결-엔진-연동)).
 
+### 기업 소개 `GET /stocks/{stockId}/profile`
+
+`{"stockId", "name", "symbol", "sector", "sectorName", "description"}`. `sectorName`은 섹터의 한글 이름, `description`은 소개 문구(정하지 않았으면 `null`)다. 모든 종목은 교육용 가상 기업이다.
+
 ### 호가 조회 `GET /stocks/{stockId}/orderbook`
 
 ```json
@@ -322,8 +337,9 @@ com.example.vstock
 
 `GET /stocks/{stockId}`는 [종목 스냅샷](#실시간-스트림-sse)을 사용한다. 주문 접수·취소는 시세를 바꾸지 않는다.
 
-`GET /stocks`는 전체 종목을 종목 ID 오름차순으로 반환한다: `{"stocks": [{"stockId", "name", "sector", "currentPrice", "basePrice"}]}`. 종목 하나의 응답(`GET /stocks/{stockId}`)도 같은 필드다.
+`GET /stocks`는 전체 종목을 종목 ID 오름차순으로 반환한다: `{"stocks": [{"stockId", "name", "symbol", "sector", "currentPrice", "basePrice"}]}`. 종목 하나의 응답(`GET /stocks/{stockId}`)도 같은 필드다.
 
+- `symbol`: 종목 코드(영문 대문자·숫자 1~10자). 정하지 않은 종목은 `null`이다. local 시드 종목은 `VSTK`.
 - `basePrice`(기준가): 장중에는 직전 폐장의 종가(전일 종가)이고 가격제한폭(±30%)의 기준이다. 폐장하면 그날 종가로 바뀐다. 등락률은 `(currentPrice - basePrice) / basePrice`로 계산할 수 있다.
 
 ### 주문 응답과 확인 방법
@@ -336,6 +352,18 @@ com.example.vstock
 - IntelliJ HTTP Client 예시는 `http/orders.http`에 있다. DB에 존재하는 종목 ID를 지정한다. 매도하려면 로그인 회원의 보유 주식도 필요하다.
 
 ---
+
+### 내 주문 알림 스트림
+
+브라우저 `EventSource`는 `Authorization` 헤더를 붙일 수 없고, 액세스 토큰을 URL에 넣으면 접근 로그에 남는다. 그래서 일회용 티켓으로 연결한다.
+
+1. `POST /users/me/stream-tickets` (Bearer 필요) → `201 {"ticket": "...", "expiresIn": 30}`
+2. `GET /stream/orders?ticket=...` → SSE. 티켓은 30초 안에 한 번만 쓸 수 있고, 없거나 만료됐거나 이미 썼으면 `401`이다.
+
+- 이벤트 이름은 `orders:{userId}`, 데이터는 주문 목록(`GET /users/me/orders`)의 항목과 같은 형태다. 접수·체결(부분체결 포함)·취소·거절·엔진 동기화로 주문이 바뀔 때마다 온다.
+- 변경은 커밋 뒤에 모아 `vstock.stream.order-flush-millis`(기본 200ms)마다 보낸다. 같은 주문이 그 사이 여러 번 바뀌면 마지막 상태만 간다.
+- 티켓이 일회용이라 브라우저 자동 재연결은 `401`로 실패한다. 끊기면 연결을 닫고 새 티켓을 받아 다시 연결한 뒤, 놓친 변경은 주문 목록 API로 다시 받는다.
+- 일반 스트림(`/stream?topics=`)으로는 `orders:` 토픽을 구독할 수 없다. 티켓은 서버 메모리에만 있어 서버가 여러 대가 되면 공유 저장소가 필요하다.
 
 ## 체결 엔진 연동
 
