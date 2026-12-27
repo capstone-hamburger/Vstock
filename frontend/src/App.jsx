@@ -1,10 +1,9 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createApiClient, createStorageTokenStore, sessionChanged} from './api/client.mjs';
-import {createVstockApi} from './api/vstock.mjs';
-import {createMarketStream} from './api/stream.mjs';
-import {pendingApis} from './api/pending-apis.mjs';
-import {useCandles, useOrderFeed, useOrderPolling, useStocks} from './hooks.js';
-import {Emblem, Empty, Icon, Modal, PendingFeature} from './components/common.jsx';
+import {createVstockApi, liveAccount, toOrder} from './api/vstock.mjs';
+import {createMarketStream, createOrderStream} from './api/stream.mjs';
+import {useAccount, useCandles, useEquityHistory, useOrderBook, useOrderFeed, useOrderPolling, useStocks} from './hooks.js';
+import {Emblem, Empty, Icon, Modal} from './components/common.jsx';
 import Login from './pages/Login.jsx';
 import Exchange from './pages/Exchange.jsx';
 import Portfolio from './pages/Portfolio.jsx';
@@ -47,6 +46,29 @@ function useClock() {
   return kst(now);
 }
 
+/** 기업 소개(GET /stocks/{id}/profile). 모든 종목은 교육용 가상 기업이다. */
+function CompanyProfile({stock}) {
+  const [state, setState] = useState({profile: null, error: ''});
+  useEffect(() => {
+    let active = true;
+    api.fetchCompany(stock.id)
+      .then(profile => { if (active) setState({profile, error: ''}); })
+      .catch(failure => { if (active) setState({profile: null, error: failure.message}); });
+    return () => { active = false; };
+  }, [stock.id]);
+  const {profile, error} = state;
+  return <div className="modal-body">
+    <span className="pill">교육용 가상 기업</span>
+    <h3 className="modal-lead">{stock.name} 기업 소개</h3>
+    {error ? <div className="form-error" role="alert">{error}</div>
+      : !profile ? <p className="muted" role="status">기업 소개를 불러오고 있어요.</p>
+      : <>
+        <div className="modal-summary"><span>종목 코드<b>{profile.symbol || '—'}</b></span><span>섹터<b>{profile.sector}</b></span></div>
+        <p>{profile.description || '아직 등록된 기업 소개가 없어요.'}</p>
+      </>}
+  </div>;
+}
+
 function Market({session, onSessionLost, onLogout}) {
   const [page, setPage] = useState(() => pages[location.hash.slice(1)] ? location.hash.slice(1) : 'exchange');
   const [stockId, setStockId] = useState(null), [period, setPeriod] = useState('1m');
@@ -71,13 +93,45 @@ function Market({session, onSessionLost, onLogout}) {
   const sessionLost = useCallback(failure => {
     sessionLostRef.current(failure.status === 401 ? '세션이 만료됐어요. 다시 로그인해 주세요.' : failure.message);
   }, []);
+  const accountState = useAccount(api, session, {onSessionLost: sessionLost});
+  const refreshAccount = accountState.refresh;
+  const account = useMemo(() => liveAccount(accountState.account, stocks ?? []), [accountState.account, stocks]);
+  const equity = useEquityHistory(api, session, 30, {onSessionLost: sessionLost});
+  const orderBook = useOrderBook(api, stream, stockId);
   const loadOpen = useCallback(({cursor, size = 100}) => api.fetchMyOrders({status: 'PENDING', cursor, size}, session), [session]);
   const loadAll = useCallback(query => api.fetchMyOrders(query, session), [session]);
   const openFeed = useOrderFeed(loadOpen, {keep: isOpen, onSessionLost: sessionLost});
   const allFeed = useOrderFeed(loadAll, {onSessionLost: sessionLost});
   const refreshOrders = useCallback(options => { openFeed.feed.refresh(options); allFeed.feed.refresh(options); }, [openFeed.feed, allFeed.feed]);
   const ordersReady = openFeed.status !== 'unavailable' && allFeed.status !== 'unavailable';
-  useOrderPolling(stream, ordersReady && openFeed.loaded ? openFeed.orders.filter(isOpen).map(o => o.stockId) : [], refreshOrders, {enabled: ordersReady});
+  // 내 주문 알림 스트림. 연결된 동안은 받은 주문을 바로 반영하고, 끊긴 동안만 아래 재조회(폴링)로 버틴다.
+  const [orderStreamReady, setOrderStreamReady] = useState(false);
+  const orderEvents = useRef(null);
+  orderEvents.current = {
+    order: response => {
+      if (!isCurrentSession(session)) return;
+      const order = toOrder(response);
+      openFeed.feed.applyEvent(order); allFeed.feed.applyEvent(order);
+      setLocalOrders(current => current.some(o => o.id === order.id) ? upsertOrder(current, order) : current);
+      refreshAccount();
+    },
+    connect: () => { refreshOrders({force: true}); refreshAccount(); },
+    lost: sessionLost,
+  };
+  useEffect(() => {
+    const orderStream = createOrderStream({
+      userId: session.userId,
+      fetchTicket: () => api.createStreamTicket(session),
+      onOrder: response => orderEvents.current.order(response),
+      onConnect: () => orderEvents.current.connect(),
+      onAuthError: failure => orderEvents.current.lost(failure),
+      onStatus: setOrderStreamReady,
+    });
+    orderStream.start();
+    return () => orderStream.stop();
+  }, [session]);
+  const polling = ordersReady && !orderStreamReady;
+  useOrderPolling(stream, polling && openFeed.loaded ? openFeed.orders.filter(isOpen).map(o => o.stockId) : [], refreshOrders, {enabled: polling});
   const fetchTrades = useCallback(async orderId => {
     try { return await api.fetchOrderTrades(orderId, session); }
     catch (failure) { if (isSessionLost(failure)) sessionLost(failure); throw failure; }
@@ -115,6 +169,7 @@ function Market({session, onSessionLost, onLogout}) {
       setLocalOrders(current => upsertOrder(current, order));
       openFeed.feed.apply(order); allFeed.feed.apply(order);
       refreshOrders({force: true});
+      refreshAccount();
       if (intent) rememberIntent(null);
       setModal(null);
       notify(success(order), intent || order.status === 'CANCELED' ? 'success' : 'info');
@@ -146,10 +201,10 @@ function Market({session, onSessionLost, onLogout}) {
     : !stocks ? <section className="panel"><Empty title="시장 데이터를 불러오고 있어요."/></section>
     : !stocks.length ? <section className="panel"><Empty title="등록된 종목이 없어요."/></section>
     : <>
-      {page === 'exchange' && stock && <Exchange stocks={stocks} stockId={stockId} onSelect={select} chart={chart} period={period} setPeriod={setPeriod} book={null}
+      {page === 'exchange' && stock && <Exchange stocks={stocks} stockId={stockId} onSelect={select} chart={chart} period={period} setPeriod={setPeriod} book={orderBook.book} bookError={orderBook.error}
         orders={localOrders} history={history} onOrder={order => setModal({type: 'order', order})} onCancel={order => setModal({type: 'cancel', order})}
-        onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady}/>}
-      {page === 'portfolio' && <Portfolio stocks={stocks} orders={localOrders} history={history} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
+        onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady} account={account}/>}
+      {page === 'portfolio' && <Portfolio stocks={stocks} account={account} accountError={accountState.error} equity={equity} orders={localOrders} history={history} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
       {page === 'competitions' && <Competitions/>}
       {page === 'news' && <News onExchange={() => navigate('exchange')}/>}
     </>;
@@ -207,9 +262,9 @@ function Market({session, onSessionLost, onLogout}) {
         <p className="modal-lead">{stockName(cancelTarget.stockId, cancelTarget.stockName)} 남은 {fmt(cancelTarget.remaining)}주 주문을 취소할까요?</p>
         <p className="muted">{canCancel(cancelTarget) ? '이미 체결된 거래는 유지되고, 남은 주문만 취소돼요.' : isOpen(cancelTarget) ? '주문을 시장에 반영하는 중이라 지금은 취소할 수 없어요. 잠시 후 다시 시도해 주세요.' : '이미 체결됐거나 종료된 주문이에요.'}</p>
       </div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy || !canCancel(cancelTarget)} onClick={() => cancelOrder(cancelTarget)}>{busy ? '취소 중…' : '주문 취소하기'}</button></div></>}
-      {modal.type === 'company' && <><div className="modal-body"><span className="pill">교육용 가상 기업</span><h3 className="modal-lead">{modal.stock.name} 기업 소개</h3><PendingFeature title="기업 소개 준비 중" apis={[pendingApis.company]}/></div><div className="modal-actions"><button className="button primary" onClick={close}>확인했어요</button></div></>}
+      {modal.type === 'company' && <><CompanyProfile stock={modal.stock}/><div className="modal-actions"><button className="button primary" onClick={close}>확인했어요</button></div></>}
       {modal.type === 'logout' && <><div className="modal-body"><p>현재 계정에서 로그아웃할까요? 미체결 주문은 시장에 유지돼요.</p></div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy} onClick={async () => { setBusy(true); try { await onLogout(); } finally { setBusy(false); } }}>로그아웃</button></div></>}
-      {modal.type === 'guide' && <><div className="modal-body"><div className="guide-steps"><div><b>01</b><span><strong>시장을 읽어보세요</strong>가상 기업의 차트와 현재가를 살펴보세요. 체결이 일어나면 실시간으로 갱신돼요.</span></div><div><b>02</b><span><strong>나의 판단으로 주문하세요</strong>원하는 가격과 수량으로 지정가 주문을 넣어요. 남은 수량은 직접 취소할 때까지 유지돼요.</span></div><div><b>03</b><span><strong>자산과 성과를 기록하세요</strong>자산·대회 화면은 서버 기능이 준비되는 대로 열려요.</span></div></div><p className="guide-note">실제 주식이나 현금을 거래하지 않아요. 가격은 서버의 주문 체결 결과로 결정돼요.</p></div><div className="modal-actions"><button className="button primary" onClick={close}>이해했어요</button></div></>}
+      {modal.type === 'guide' && <><div className="modal-body"><div className="guide-steps"><div><b>01</b><span><strong>시장을 읽어보세요</strong>가상 기업의 차트와 현재가를 살펴보세요. 체결이 일어나면 실시간으로 갱신돼요.</span></div><div><b>02</b><span><strong>나의 판단으로 주문하세요</strong>원하는 가격과 수량으로 지정가 주문을 넣어요. 남은 수량은 직접 취소할 때까지 유지돼요.</span></div><div><b>03</b><span><strong>자산과 성과를 기록하세요</strong>내 자산 화면에서 총자산·보유 종목·일별 추이를 확인해요. 투자 대회는 준비 중이에요.</span></div></div><p className="guide-note">실제 주식이나 현금을 거래하지 않아요. 가격은 서버의 주문 체결 결과로 결정돼요.</p></div><div className="modal-actions"><button className="button primary" onClick={close}>이해했어요</button></div></>}
     </Modal>}
   </>;
 }

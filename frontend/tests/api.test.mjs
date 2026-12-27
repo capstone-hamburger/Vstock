@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createApiClient, createMemoryTokenStore, createStorageTokenStore, TOKEN_KEY} from '../src/api/client.mjs';
-import {createVstockApi, dailyStats, toOrder, toStock} from '../src/api/vstock.mjs';
+import {createVstockApi, dailyStats, liveAccount, toAccount, toOrder, toStock} from '../src/api/vstock.mjs';
 import {cancelResultMessage, loadPendingOrder, savePendingOrder} from '../src/lib/orders.mjs';
 import {createSessionSync, randomId} from '../src/lib/session.mjs';
 
@@ -280,13 +280,85 @@ test('종목·차트 같은 공개 조회에는 토큰을 싣지 않는다', asy
   assert.equal(calls.at(-1).headers.Authorization, undefined);
 });
 
-test('종목 목록은 404가 나올 때까지 차례로 조회한다', async () => {
-  const {fetcher} = fakeServer({
-    'GET /stocks/1': () => ({body: {stockId: 1, name: '브이스톡', sector: 'IT', currentPrice: 10000}}),
-    'GET /stocks/2': () => ({body: {stockId: 2, name: '메디', sector: 'MEDICAL', currentPrice: 5000}}),
+test('종목 목록은 GET /stocks 한 번으로 받고 종목 코드와 기준가를 쓴다', async () => {
+  const {fetcher, calls} = fakeServer({
+    'GET /stocks': () => ({body: {stocks: [
+      {stockId: 1, name: '브이스톡', symbol: 'VSTK', sector: 'IT', currentPrice: 10100, basePrice: 10000},
+      {stockId: 2, name: '메디', symbol: null, sector: 'MEDICAL', currentPrice: 5000, basePrice: 5000},
+    ]}}),
   });
   const stocks = await createVstockApi(createApiClient({fetcher})).fetchStocks();
-  assert.deepEqual(stocks.map(s => [s.id, s.sector]), [[1, 'IT'], [2, '의료']]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(stocks.map(s => [s.id, s.symbol, s.sector, s.previousClose]), [[1, 'VSTK', 'IT', 10000], [2, null, '의료', 5000]]);
+  assert.equal(calls[0].headers.Authorization, undefined);
+});
+
+test('종목 목록 응답이 깨졌으면 오류다', async () => {
+  const {fetcher} = fakeServer({'GET /stocks': () => ({body: {stocks: [{name: 'x'}]}})});
+  await assert.rejects(createVstockApi(createApiClient({fetcher})).fetchStocks(), /종목 목록 응답/);
+});
+
+test('기준가가 있으면 일봉보다 기준가를 전일 종가로 쓴다', () => {
+  const stock = toStock({stockId: 1, name: 'A', sector: 'IT', currentPrice: 110, basePrice: 95});
+  const today = Date.parse('2026-12-01T00:00:00+09:00') / 1000;
+  const stats = dailyStats(stock, [{time: today - 86400, open: 90, high: 101, low: 88, close: 100, volume: 5}],
+    Date.parse('2026-12-01T05:00:00Z'));
+  assert.equal(stats.previousClose, 95);
+});
+
+test('계좌 요약과 보유 종목을 함께 받아 하나의 계좌로 합친다', async () => {
+  const {fetcher, calls} = fakeServer({
+    'GET /users/me/account': () => ({body: {balance: 900000, reservedCash: 30000, availableCash: 870000, stockValuation: 110000,
+      totalAsset: 1010000, investment: 1000000, profit: 10000, returnRate: 1.00}}),
+    'GET /users/me/stocks': () => ({body: {stocks: [{stockId: 1, stockName: '브이스톡', quantity: 10, reservedQuantity: 3,
+      availableQuantity: 7, averagePrice: 10000, currentPrice: 11000, purchaseAmount: 100000, valuation: 110000, profit: 10000, returnRate: 10.00}]}}),
+  });
+  const result = await signedInApi(fetcher).fetchAccount(account);
+  assert.equal(result.availableCash, 870000);
+  assert.equal(result.returnRate, 1);
+  assert.deepEqual(result.holdings.map(h => [h.stockId, h.quantity, h.reserved, h.available]), [[1, 10, 3, 7]]);
+  assert.ok(calls.every(call => call.headers.Authorization === 'Bearer jwt-1'));
+});
+
+test('계좌는 다른 계정의 토큰으로 조회하지 않는다', async () => {
+  const {fetcher, calls} = fakeServer({});
+  await assert.rejects(signedInApi(fetcher).fetchAccount(otherAccount), error => error.code === 'USER_MISMATCH');
+  assert.equal(calls.length, 0);
+});
+
+test('계좌를 실시간 현재가로 다시 평가한다', () => {
+  const base = toAccount({balance: 900000, reservedCash: 0, availableCash: 900000, stockValuation: 100000, totalAsset: 1000000,
+    investment: 1000000, profit: 0, returnRate: 0}, [{stockId: 1, quantity: 10, reservedQuantity: 0, availableQuantity: 10,
+    averagePrice: 10000, currentPrice: 10000, purchaseAmount: 100000, valuation: 100000, profit: 0, returnRate: 0}]);
+  const live = liveAccount(base, [{id: 1, price: 12345}]);
+  assert.equal(live.holdings[0].valuation, 123450);
+  assert.equal(live.holdings[0].returnRate, 23.45);
+  assert.equal(live.stockValuation, 123450);
+  assert.equal(live.totalAsset, 1023450);
+  assert.equal(live.returnRate, 2.35);
+  assert.equal(liveAccount(base, []).totalAsset, 1000000);
+  assert.equal(liveAccount(null), null);
+});
+
+test('호가·기업 소개·자산 기록을 받아 화면 형태로 바꾼다', async () => {
+  const {fetcher} = fakeServer({
+    'GET /stocks/1/orderbook': () => ({body: {stockId: 1, asks: [{price: 10010, quantity: 5}, {price: 'x'}], bids: [{price: 9990, quantity: 3}]}}),
+    'GET /stocks/1/profile': () => ({body: {stockId: 1, name: '브이스톡', symbol: 'VSTK', sector: 'IT', sectorName: 'IT', description: '  '}}),
+    'GET /users/me/equity-history': () => ({body: {history: [{date: '2026-12-26', balance: 1, stockValuation: 2, totalAsset: 3,
+      investment: 3, profit: 0, returnRate: 0.00}]}}),
+  });
+  const vstock = signedInApi(fetcher);
+  assert.deepEqual(await vstock.fetchOrderBook(1), {stockId: 1, asks: [{price: 10010, quantity: 5}], bids: [{price: 9990, quantity: 3}]});
+  const company = await vstock.fetchCompany(1);
+  assert.equal(company.symbol, 'VSTK');
+  assert.equal(company.description, null);
+  assert.deepEqual((await vstock.fetchEquityHistory({days: 30}, account)).map(p => [p.date, p.totalAsset]), [['2026-12-26', 3]]);
+});
+
+test('스트림 티켓은 로그인한 회원의 토큰으로 받는다', async () => {
+  const {fetcher, calls} = fakeServer({'POST /users/me/stream-tickets': () => ({status: 201, body: {ticket: 'abc', expiresIn: 30}})});
+  assert.equal(await signedInApi(fetcher).createStreamTicket(account), 'abc');
+  assert.equal(calls[0].headers.Authorization, 'Bearer jwt-1');
 });
 
 test('일봉으로 전일 종가와 당일 통계를 계산한다 (KST 기준)', () => {

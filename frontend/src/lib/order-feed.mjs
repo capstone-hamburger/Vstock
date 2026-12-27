@@ -162,6 +162,20 @@ export function createOrderFeed({
     set({orders});
   }
 
+  /**
+   * 주문 알림 스트림으로 받은 주문을 반영한다. 아직 받지 않은 오래된 페이지의 주문은 그 페이지를 받을 때 오므로
+   * 넣지 않는다(넣으면 페이지 경계가 어긋난다). 첫 페이지를 받기 전이면 곧 받을 목록에 맡긴다.
+   * @returns 반영했는지
+   */
+  function applyEvent(order) {
+    if (!state.loaded) return false;
+    const known = state.orders.some(o => o.id === order.id);
+    const oldest = state.orders.at(-1)?.id;
+    if (!known && state.nextCursor != null && oldest != null && order.id < oldest) return false;
+    apply(order);
+    return true;
+  }
+
   return {
     get state() { return state; },
     start() {
@@ -178,6 +192,6 @@ export function createOrderFeed({
     resume() {
       return refresh({force: true});
     },
-    refresh, loadMore, apply,
+    refresh, loadMore, apply, applyEvent,
   };
 }
