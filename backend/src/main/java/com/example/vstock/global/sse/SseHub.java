@@ -71,6 +71,13 @@ public class SseHub {
         return subscriberCounts.containsKey(topic);
     }
 
+    /** 구독자가 있는 토픽 중 prefix로 시작하는 것. 주기적으로 상태를 다시 계산해 보내는 발행자가 쓴다. */
+    public Set<String> findSubscribedTopics(String prefix) {
+        return subscriberCounts.keySet().stream()
+                .filter(topic -> topic.startsWith(prefix))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
     /** 이 토픽을 구독한 연결에 이벤트를 보낸다. 이벤트 이름은 토픽 이름이다. 전송을 기다리지 않는다. */
     public void send(String topic, Object payload) {
         for (Subscriber subscriber : subscribers) {
