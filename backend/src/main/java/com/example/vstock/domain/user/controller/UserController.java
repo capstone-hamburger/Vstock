@@ -1,8 +1,10 @@
 package com.example.vstock.domain.user.controller;
 
+import com.example.vstock.domain.user.dto.AccountResponse;
 import com.example.vstock.domain.user.dto.CreateUserRequest;
 import com.example.vstock.domain.user.dto.EmailAvailabilityResponse;
 import com.example.vstock.domain.user.dto.UserResponse;
+import com.example.vstock.domain.user.service.AccountService;
 import com.example.vstock.domain.user.service.UserService;
 import com.example.vstock.global.security.CustomUserDetails;
 import jakarta.validation.Valid;
@@ -21,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class UserController {
 
     private final UserService userService;
+    private final AccountService accountService;
 
     @PostMapping("/users")
     @ResponseStatus(HttpStatus.CREATED)
@@ -36,5 +39,10 @@ public class UserController {
     @GetMapping("/users/me")
     public UserResponse findMyInfo(@AuthenticationPrincipal CustomUserDetails userDetails) {
         return userService.findUserById(userDetails.getUserId());
+    }
+
+    @GetMapping("/users/me/account")
+    public AccountResponse findMyAccount(@AuthenticationPrincipal CustomUserDetails userDetails) {
+        return accountService.findAccount(userDetails.getUserId());
     }
 }

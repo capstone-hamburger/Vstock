@@ -241,6 +241,32 @@ com.example.vstock
 - 서명 키는 환경변수 `JWT_SECRET`(32바이트 이상)으로 주입한다. 키를 바꾸면 이미 발급한 토큰은 모두 무효가 된다.
 - IntelliJ HTTP Client 예시는 `http/users.http`에 있다. 회원가입 → 로그인 순서로 실행하면 토큰이 전역 변수 `accessToken`에 저장되고, `http/orders.http`가 이 토큰을 사용한다.
 
+## 내 자산 API
+
+로그인한 회원 본인의 자산을 조회한다(`Authorization: Bearer` 필요). 금액은 원, 수익률은 %(소수 둘째 자리 반올림)다. 현재가는 종목 조회 API와 같이 메모리의 최근 체결가를 우선한다.
+
+### 보유 종목 `GET /users/me/stocks`
+
+```json
+{"stocks": [{"stockId": 1, "stockName": "브이스톡", "quantity": 10, "reservedQuantity": 3, "availableQuantity": 7,
+  "averagePrice": 9000, "currentPrice": 11000, "purchaseAmount": 90000, "valuation": 110000, "profit": 20000, "returnRate": 22.22}]}
+```
+
+- 수량이 0인 종목은 빼고 종목 ID 오름차순이다.
+- `reservedQuantity`는 미체결 매도 주문의 남은 수량 합계, `availableQuantity`는 지금 매도 주문할 수 있는 수량이다(주문 접수 검사와 같은 기준).
+- `returnRate = profit / purchaseAmount × 100`
+
+### 계좌 요약 `GET /users/me/account`
+
+```json
+{"balance": 1000000, "reservedCash": 30000, "availableCash": 970000, "stockValuation": 110000,
+  "totalAsset": 1110000, "investment": 1000000, "profit": 110000, "returnRate": 11.00}
+```
+
+- `balance`: 보유 현금. 매수 금액은 체결될 때 차감되므로 미체결 매수에 묶인 금액도 포함한다.
+- `reservedCash`: 미체결 매수 주문의 가격 × 남은 수량 합계, `availableCash = balance - reservedCash`
+- `totalAsset = balance + stockValuation`, `profit = totalAsset - investment`, `returnRate = profit / investment × 100` (원금이 0이면 0)
+
 ## 주문 API
 
 주문자 ID는 액세스 토큰으로 인증한 `@AuthenticationPrincipal`에서 가져온다. 취소는 로그인 회원이 소유한 주문으로 조회 범위를 제한한다.
