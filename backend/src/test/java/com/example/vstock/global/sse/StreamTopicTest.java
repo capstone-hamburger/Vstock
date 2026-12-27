@@ -49,4 +49,11 @@ class StreamTopicTest {
         assertThat(StreamTopic.parseOrderbookStockId("orderbook:12")).isEqualTo(12L);
         assertThatThrownBy(() -> StreamTopic.parseOrderbookStockId("price:12")).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @org.junit.jupiter.api.Test
+    void 주문_알림_토픽은_회원_ID로_만들고_클라이언트_토픽으로는_받지_않는다() {
+        assertThat(StreamTopic.userOrders(3L)).isEqualTo("orders:3");
+        assertThatThrownBy(() -> StreamTopic.userOrders(0L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> StreamTopic.parse("orders:3")).isInstanceOf(IllegalArgumentException.class);
+    }
 }
