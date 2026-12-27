@@ -308,6 +308,10 @@ com.example.vstock
 
 주문 접수·취소는 실제 잔고와 보유 수량을 증감하지 않는다. 예약은 `PENDING` 주문의 `quantity - filledQuantity`로 계산한다. 실제 잔고·보유 수량·체결 수량은 엔진 체결이 정산될 때 바뀐다([체결 엔진 연동](#체결-엔진-연동)).
 
+### 기업 소개 `GET /stocks/{stockId}/profile`
+
+`{"stockId", "name", "symbol", "sector", "sectorName", "description"}`. `sectorName`은 섹터의 한글 이름, `description`은 소개 문구(정하지 않았으면 `null`)다. 모든 종목은 교육용 가상 기업이다.
+
 ### 호가 조회 `GET /stocks/{stockId}/orderbook`
 
 ```json
@@ -322,8 +326,9 @@ com.example.vstock
 
 `GET /stocks/{stockId}`는 [종목 스냅샷](#실시간-스트림-sse)을 사용한다. 주문 접수·취소는 시세를 바꾸지 않는다.
 
-`GET /stocks`는 전체 종목을 종목 ID 오름차순으로 반환한다: `{"stocks": [{"stockId", "name", "sector", "currentPrice", "basePrice"}]}`. 종목 하나의 응답(`GET /stocks/{stockId}`)도 같은 필드다.
+`GET /stocks`는 전체 종목을 종목 ID 오름차순으로 반환한다: `{"stocks": [{"stockId", "name", "symbol", "sector", "currentPrice", "basePrice"}]}`. 종목 하나의 응답(`GET /stocks/{stockId}`)도 같은 필드다.
 
+- `symbol`: 종목 코드(영문 대문자·숫자 1~10자). 정하지 않은 종목은 `null`이다. local 시드 종목은 `VSTK`.
 - `basePrice`(기준가): 장중에는 직전 폐장의 종가(전일 종가)이고 가격제한폭(±30%)의 기준이다. 폐장하면 그날 종가로 바뀐다. 등락률은 `(currentPrice - basePrice) / basePrice`로 계산할 수 있다.
 
 ### 주문 응답과 확인 방법

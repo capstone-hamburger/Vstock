@@ -211,8 +211,29 @@ class StockServiceTest {
         latestPriceStore.update(2L, 5_100L, Instant.parse("2026-10-27T00:00:00Z"));
 
         assertThat(stockService.findStocks().stocks()).containsExactly(
-                new StockResponse(1L, "첫째", Sector.IT, 10_000L, 9_800L),
-                new StockResponse(2L, "둘째", Sector.FINANCE, 5_100L, 5_000L));
+                new StockResponse(1L, "첫째", null, Sector.IT, 10_000L, 9_800L),
+                new StockResponse(2L, "둘째", null, Sector.FINANCE, 5_100L, 5_000L));
+    }
+
+    @Test
+    void 기업_소개는_종목_코드와_섹터_이름_소개_문구를_돌려준다() {
+        Stock stock = new Stock("소개종목", Sector.MEDICAL, 10_000L);
+        stock.updateProfile("MEDI", "가상 의료 기업");
+        ReflectionTestUtils.setField(stock, "stockId", 3L);
+        when(stockRepository.findById(3L)).thenReturn(Optional.of(stock));
+
+        assertThat(stockService.findStockProfile(3L)).isEqualTo(new com.example.vstock.domain.stock.dto.StockProfileResponse(
+                3L, "소개종목", "MEDI", Sector.MEDICAL, "의료", "가상 의료 기업"));
+        assertThat(stockService.findStockById(3L).symbol()).isEqualTo("MEDI");
+    }
+
+    @Test
+    void 기업_소개도_없는_종목이면_404를_던진다() {
+        when(stockRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> stockService.findStockProfile(99L))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("404");
     }
 
     @Test

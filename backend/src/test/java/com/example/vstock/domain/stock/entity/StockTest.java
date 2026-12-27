@@ -32,4 +32,17 @@ class StockTest {
         assertThatThrownBy(() -> stock.updateBasePrice(0L))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @org.junit.jupiter.api.Test
+    void 종목_코드는_영문_대문자와_숫자_10자_이하만_받는다() {
+        Stock stock = new Stock("코드종목", Sector.IT, 10_000L);
+        stock.updateProfile("VSTK1", "소개");
+        org.assertj.core.api.Assertions.assertThat(stock.getSymbol()).isEqualTo("VSTK1");
+        stock.updateProfile(null, null);
+        org.assertj.core.api.Assertions.assertThat(stock.getSymbol()).isNull();
+        for (String invalid : new String[]{"vstk", "VS-TK", "", "ABCDEFGHIJK"}) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> stock.updateProfile(invalid, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
 }
