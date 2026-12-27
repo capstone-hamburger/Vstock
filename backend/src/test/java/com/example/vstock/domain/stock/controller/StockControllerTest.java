@@ -87,7 +87,7 @@ class StockControllerTest {
     @Test
     void 종목_정보와_현재가를_조회한다() throws Exception {
         when(stockService.findStockById(1L))
-                .thenReturn(new StockResponse(1L, "테스트종목", Sector.FINANCE, 10_700L, 10_000L));
+                .thenReturn(new StockResponse(1L, "테스트종목", null, Sector.FINANCE, 10_700L, 10_000L));
 
         mockMvc.perform(get("/stocks/1"))
                 .andExpect(status().isOk())
@@ -109,8 +109,8 @@ class StockControllerTest {
     @Test
     void 종목_목록을_반환한다() throws Exception {
         when(stockService.findStocks()).thenReturn(new com.example.vstock.domain.stock.dto.FindStockListResponse(java.util.List.of(
-                new StockResponse(1L, "가", Sector.IT, 10_100L, 10_000L),
-                new StockResponse(2L, "나", Sector.MEDICAL, 4_900L, 5_000L))));
+                new StockResponse(1L, "가", null, Sector.IT, 10_100L, 10_000L),
+                new StockResponse(2L, "나", null, Sector.MEDICAL, 4_900L, 5_000L))));
 
         mockMvc.perform(get("/stocks"))
                 .andExpect(status().isOk())
@@ -118,5 +118,17 @@ class StockControllerTest {
                 .andExpect(jsonPath("$.stocks[1].stockId").value(2))
                 .andExpect(jsonPath("$.stocks[1].sector").value("MEDICAL"))
                 .andExpect(jsonPath("$.stocks[1].basePrice").value(5_000));
+    }
+
+    @Test
+    void 기업_소개를_반환한다() throws Exception {
+        when(stockService.findStockProfile(1L)).thenReturn(new com.example.vstock.domain.stock.dto.StockProfileResponse(
+                1L, "브이스톡", "VSTK", Sector.IT, "IT", "가상 기업"));
+
+        mockMvc.perform(get("/stocks/1/profile"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.symbol").value("VSTK"))
+                .andExpect(jsonPath("$.sectorName").value("IT"))
+                .andExpect(jsonPath("$.description").value("가상 기업"));
     }
 }
