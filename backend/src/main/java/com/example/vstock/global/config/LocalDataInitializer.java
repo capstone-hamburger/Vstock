@@ -53,12 +53,29 @@ public class LocalDataInitializer implements ApplicationRunner {
     private void seedStock() {
         if (stockRepository.count() > 0) {
             log.info("시드 데이터: 종목이 이미 있어 건너뜁니다.");
+            fillSeedStockProfile();
             return;
         }
         Stock stock = new Stock(SEED_STOCK_NAME, SEED_STOCK_SECTOR, INITIAL_STOCK_PRICE, INITIAL_STOCK_PRICE);
         stock.updateProfile(SEED_STOCK_SYMBOL, SEED_STOCK_DESCRIPTION);
         stockRepository.save(stock);
         log.info("시드 데이터: 종목 1개를 삽입했습니다.");
+    }
+
+    /** 종목 코드·소개 컬럼이 생기기 전에 만든 시드 종목(DB를 유지하는 환경)에 값을 채운다. 이미 정한 값은 두지 않는다. */
+    private void fillSeedStockProfile() {
+        List<Stock> stocks = stockRepository.findAll();
+        if (stocks.stream().anyMatch(stock -> SEED_STOCK_SYMBOL.equals(stock.getSymbol()))) {
+            return;
+        }
+        stocks.stream()
+                .filter(stock -> SEED_STOCK_NAME.equals(stock.getName()) && stock.getSymbol() == null)
+                .findFirst()
+                .ifPresent(stock -> {
+                    String description = stock.getDescription() == null ? SEED_STOCK_DESCRIPTION : stock.getDescription();
+                    stock.updateProfile(SEED_STOCK_SYMBOL, description);
+                    log.info("시드 데이터: 기존 시드 종목에 종목 코드와 소개를 채웠습니다.");
+                });
     }
 
     private void seedBots() {
