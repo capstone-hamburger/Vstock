@@ -267,6 +267,17 @@ com.example.vstock
 - `reservedCash`: 미체결 매수 주문의 가격 × 남은 수량 합계, `availableCash = balance - reservedCash`
 - `totalAsset = balance + stockValuation`, `profit = totalAsset - investment`, `returnRate = profit / investment × 100` (원금이 0이면 0)
 
+### 일별 자산 기록 `GET /users/me/equity-history?days=30`
+
+```json
+{"history": [{"date": "2026-12-27", "balance": 900000, "stockValuation": 150000, "totalAsset": 1050000,
+              "investment": 1000000, "profit": 50000, "returnRate": 5.00}]}
+```
+
+- 폐장할 때(`MarketSession` → `MarketClosedEvent`) 모든 회원의 그날 자산을 종가로 평가해 `user_asset_snapshots`에 저장한다. 같은 날 다시 폐장하면(장중 재시작 등) 덮어쓴다.
+- 최근 `days`일(오늘 포함, 기본 30, 1~365) 기록을 날짜 오름차순으로 준다. 폐장한 날만 있고, 오늘 장중 값은 계좌 요약(`/users/me/account`)으로 본다.
+- 가입한 날은 폐장 전까지 기록이 없어 빈 배열이다.
+
 ## 주문 API
 
 주문자 ID는 액세스 토큰으로 인증한 `@AuthenticationPrincipal`에서 가져온다. 취소는 로그인 회원이 소유한 주문으로 조회 범위를 제한한다.
