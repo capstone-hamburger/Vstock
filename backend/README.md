@@ -308,6 +308,16 @@ com.example.vstock
 
 주문 접수·취소는 실제 잔고와 보유 수량을 증감하지 않는다. 예약은 `PENDING` 주문의 `quantity - filledQuantity`로 계산한다. 실제 잔고·보유 수량·체결 수량은 엔진 체결이 정산될 때 바뀐다([체결 엔진 연동](#체결-엔진-연동)).
 
+### 호가 조회 `GET /stocks/{stockId}/orderbook`
+
+```json
+{"stockId": 1, "asks": [{"price": 10010, "quantity": 5}], "bids": [{"price": 9990, "quantity": 10}]}
+```
+
+- 회원·봇의 미체결(`PENDING`) 주문의 남은 수량을 가격별로 합친 값이다. 체결 엔진의 호가와 같은 기준이다(엔진 복구 때 이 값으로 엔진 호가를 대조한다).
+- `asks`는 낮은 가격부터, `bids`는 높은 가격부터 최대 5단계. 인증은 필요 없고, 없는 종목은 `404`다.
+- 실시간 변경은 `/stream?topics=orderbook:{stockId}`로 같은 형태를 받는다. 구독 중인 종목만 `vstock.stream.orderbook-flush-millis`(기본 500ms)마다 다시 계산해 바뀌었을 때만 보낸다. 화면을 열 때는 REST로 먼저 받는다.
+
 ### 현재가 조회
 
 `GET /stocks/{stockId}`는 [종목 스냅샷](#실시간-스트림-sse)을 사용한다. 주문 접수·취소는 시세를 바꾸지 않는다.
