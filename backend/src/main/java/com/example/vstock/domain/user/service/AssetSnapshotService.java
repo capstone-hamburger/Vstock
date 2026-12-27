@@ -42,13 +42,7 @@ public class AssetSnapshotService {
      */
     @Transactional
     public int createDailySnapshots(LocalDate date) {
-        Map<Long, Long> valuations = new HashMap<>();
-        for (UserStock holding : userStockRepository.findAllHoldings()) {
-            Long stockId = holding.getStock().getStockId();
-            long price = latestPriceStore.findPrice(stockId).orElse(holding.getStock().getCurrentPrice());
-            valuations.merge(holding.getUser().getUserId(),
-                    Math.multiplyExact(price, (long) holding.getQuantity()), Math::addExact);
-        }
+        Map<Long, Long> valuations = findStockValuations();
         Map<Long, UserAssetSnapshot> existing = snapshotRepository.findAllBySnapshotDate(date).stream()
                 .collect(Collectors.toMap(snapshot -> snapshot.getUser().getUserId(), Function.identity()));
         int count = 0;
@@ -64,6 +58,21 @@ public class AssetSnapshotService {
             count++;
         }
         return count;
+    }
+
+    /**
+     * 회원 ID → 보유 주식 평가액. 현재가는 메모리의 최근 체결가, 없으면 DB 현재가다. 주식이 없는 회원은 빠진다.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, Long> findStockValuations() {
+        Map<Long, Long> valuations = new HashMap<>();
+        for (UserStock holding : userStockRepository.findAllHoldings()) {
+            Long stockId = holding.getStock().getStockId();
+            long price = latestPriceStore.findPrice(stockId).orElse(holding.getStock().getCurrentPrice());
+            valuations.merge(holding.getUser().getUserId(),
+                    Math.multiplyExact(price, (long) holding.getQuantity()), Math::addExact);
+        }
+        return valuations;
     }
 
     /**
