@@ -129,4 +129,12 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
             """)
     List<OrderBookLevel> findBidLevels(@Param("stockId") Long stockId,
             @Param("type") OrderType type, @Param("status") OrderStatus status, Pageable pageable);
+
+    /** 회원 주문을 종목과 함께 주문 ID 오름차순으로. 봇 주문은 빠진다. */
+    @Query("""
+            select o from Order o join fetch o.stock
+            where o.orderId in :orderIds and o.user is not null
+            order by o.orderId asc
+            """)
+    List<Order> findUserOrdersByIds(@Param("orderIds") Collection<Long> orderIds);
 }
