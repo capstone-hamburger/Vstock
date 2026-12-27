@@ -1,5 +1,6 @@
 package com.example.vstock.domain.order.repository;
 
+import com.example.vstock.domain.order.dto.OrderBookLevel;
 import com.example.vstock.domain.order.entity.EngineSyncStatus;
 import com.example.vstock.domain.order.entity.Order;
 import com.example.vstock.domain.order.entity.OrderStatus;
@@ -86,4 +87,46 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     int updateEngineSyncStatus(@Param("stockId") Long stockId,
                                @Param("sources") Collection<EngineSyncStatus> sources,
                                @Param("target") EngineSyncStatus target);
+
+    /** 회원의 주문 중 type·status인 주문의 남은 수량을 종목별로 더한다. */
+    @Query("""
+            select new com.example.vstock.domain.order.repository.ReservedQuantity(
+                o.stock.stockId, sum(o.quantity - o.filledQuantity))
+            from Order o
+            where o.user.userId = :userId and o.type = :type and o.status = :status
+            group by o.stock.stockId
+            """)
+    List<ReservedQuantity> sumRemainingQuantityByStock(@Param("userId") Long userId, @Param("type") OrderType type,
+                                                       @Param("status") OrderStatus status);
+
+    /** 회원의 주문 중 type·status인 주문의 가격 × 남은 수량 합계. 없으면 0. */
+    @Query("""
+            select coalesce(sum(o.price * (o.quantity - o.filledQuantity)), 0L)
+            from Order o
+            where o.user.userId = :userId and o.type = :type and o.status = :status
+            """)
+    long sumReservedAmount(@Param("userId") Long userId, @Param("type") OrderType type,
+                           @Param("status") OrderStatus status);
+
+    /** 매도 호가: 가격 오름차순으로 가격별 남은 수량 합계. */
+    @Query("""
+            select new com.example.vstock.domain.order.dto.OrderBookLevel(o.price, sum(o.quantity - o.filledQuantity))
+            from Order o
+            where o.stock.stockId = :stockId and o.type = :type and o.status = :status
+            group by o.price
+            order by o.price asc
+            """)
+    List<OrderBookLevel> findAskLevels(@Param("stockId") Long stockId,
+            @Param("type") OrderType type, @Param("status") OrderStatus status, Pageable pageable);
+
+    /** 매수 호가: 가격 내림차순으로 가격별 남은 수량 합계. */
+    @Query("""
+            select new com.example.vstock.domain.order.dto.OrderBookLevel(o.price, sum(o.quantity - o.filledQuantity))
+            from Order o
+            where o.stock.stockId = :stockId and o.type = :type and o.status = :status
+            group by o.price
+            order by o.price desc
+            """)
+    List<OrderBookLevel> findBidLevels(@Param("stockId") Long stockId,
+            @Param("type") OrderType type, @Param("status") OrderStatus status, Pageable pageable);
 }

@@ -2,6 +2,7 @@ package com.example.vstock.domain.stock.service;
 
 import com.example.vstock.domain.stock.dto.CandleResponse;
 import com.example.vstock.domain.stock.dto.FindCandleListResponse;
+import com.example.vstock.domain.stock.dto.FindStockListResponse;
 import com.example.vstock.domain.stock.dto.StockResponse;
 import com.example.vstock.domain.stock.entity.CandleInterval;
 import com.example.vstock.domain.stock.entity.Stock;
@@ -17,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -45,6 +47,15 @@ public class StockService {
 
         long currentPrice = latestPriceStore.findPrice(stockId).orElse(stock.getCurrentPrice());
         return StockResponse.of(stock, currentPrice);
+    }
+
+    /** 전체 종목과 현재가. 현재가 기준은 {@link #findStockById(Long)}와 같다. */
+    public FindStockListResponse findStocks() {
+        List<StockResponse> stocks = stockRepository.findAll(Sort.by("stockId")).stream()
+                .map(stock -> StockResponse.of(stock,
+                        latestPriceStore.findPrice(stock.getStockId()).orElse(stock.getCurrentPrice())))
+                .toList();
+        return new FindStockListResponse(stocks);
     }
 
     /**

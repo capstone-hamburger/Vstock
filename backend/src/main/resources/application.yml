@@ -23,6 +23,10 @@ spring:
         format_sql: true
 
 vstock:
+  # 로그인 액세스 토큰(JWT, HS256). 서명 키는 환경변수 JWT_SECRET(32바이트 이상)으로 주입한다. 없으면 기동하지 않는다.
+  jwt:
+    secret: ${JWT_SECRET}
+    access-token-validity: 1h
   engine:
     # 체결 엔진(stock-matching-engine) 연동. false면 주문은 DB에만 PENDING으로 저장된다.
     enabled: ${VSTOCK_ENGINE_ENABLED:false}

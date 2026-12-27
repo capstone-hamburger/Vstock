@@ -87,14 +87,15 @@ class StockControllerTest {
     @Test
     void 종목_정보와_현재가를_조회한다() throws Exception {
         when(stockService.findStockById(1L))
-                .thenReturn(new StockResponse(1L, "테스트종목", Sector.FINANCE, 10_700L));
+                .thenReturn(new StockResponse(1L, "테스트종목", Sector.FINANCE, 10_700L, 10_000L));
 
         mockMvc.perform(get("/stocks/1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.stockId").value(1))
                 .andExpect(jsonPath("$.name").value("테스트종목"))
                 .andExpect(jsonPath("$.sector").value("FINANCE"))
-                .andExpect(jsonPath("$.currentPrice").value(10_700));
+                .andExpect(jsonPath("$.currentPrice").value(10_700))
+                .andExpect(jsonPath("$.basePrice").value(10_000));
     }
 
     @Test
@@ -103,5 +104,19 @@ class StockControllerTest {
                 .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "존재하지 않는 종목입니다."));
 
         mockMvc.perform(get("/stocks/99")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void 종목_목록을_반환한다() throws Exception {
+        when(stockService.findStocks()).thenReturn(new com.example.vstock.domain.stock.dto.FindStockListResponse(java.util.List.of(
+                new StockResponse(1L, "가", Sector.IT, 10_100L, 10_000L),
+                new StockResponse(2L, "나", Sector.MEDICAL, 4_900L, 5_000L))));
+
+        mockMvc.perform(get("/stocks"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stocks.length()").value(2))
+                .andExpect(jsonPath("$.stocks[1].stockId").value(2))
+                .andExpect(jsonPath("$.stocks[1].sector").value("MEDICAL"))
+                .andExpect(jsonPath("$.stocks[1].basePrice").value(5_000));
     }
 }

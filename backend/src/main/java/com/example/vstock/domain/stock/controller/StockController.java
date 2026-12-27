@@ -1,6 +1,7 @@
 package com.example.vstock.domain.stock.controller;
 
 import com.example.vstock.domain.stock.dto.FindCandleListResponse;
+import com.example.vstock.domain.stock.dto.FindStockListResponse;
 import com.example.vstock.domain.stock.dto.StockResponse;
 import com.example.vstock.domain.stock.service.StockService;
 import lombok.RequiredArgsConstructor;
@@ -14,6 +15,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class StockController {
 
     private final StockService stockService;
+
+    /** 전체 종목 목록과 현재가·기준가. 이후 현재가 변경은 종목별 {@code price:{stockId}} 토픽으로 받는다. */
+    @GetMapping("/stocks")
+    public FindStockListResponse findStocks() {
+        return stockService.findStocks();
+    }
 
     /**
      * 종목 상세 화면의 최초 렌더링용 스냅샷. 이후 변경분은

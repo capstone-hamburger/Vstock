@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {createApiClient, sessionChanged} from './api/client.mjs';
+import {createApiClient, createStorageTokenStore, sessionChanged} from './api/client.mjs';
 import {createVstockApi} from './api/vstock.mjs';
 import {createMarketStream} from './api/stream.mjs';
 import {pendingApis} from './api/pending-apis.mjs';
@@ -17,7 +17,9 @@ import {createSessionSync, randomId} from './lib/session.mjs';
 
 const sessionSync = createSessionSync(window);
 const isCurrentSession = session => session.revision === sessionSync.revision();
-const api = createVstockApi(createApiClient({isCurrentSession}));
+const localStore = (() => { try { return window.localStorage; } catch { return null; } })();
+// 액세스 토큰은 localStorage에 둬서 탭끼리 같은 로그인을 쓴다. 화면별 로그인 상태(SESSION_KEY)는 탭마다 sessionStorage에 둔다.
+const api = createVstockApi(createApiClient({isCurrentSession, tokenStore: createStorageTokenStore(localStore)}));
 const sessionStore = (() => { try { return window.sessionStorage; } catch { return null; } })();
 const SESSION_KEY = 'vstock-session';
 const pages = {exchange: '거래소', portfolio: '내 자산', competitions: '투자 대회', news: '시장 뉴스'};
@@ -217,7 +219,6 @@ export default function App() {
   const [restoring, setRestoring] = useState(() => Boolean(readSession()));
   const activeSession = useRef(null);
   const endSession = useCallback((message = '') => {
-    api.clearCsrf();
     try { sessionStore?.removeItem(SESSION_KEY); } catch { /* 무시 */ }
     activeSession.current = null;
     setRestoring(false); setSession(null); setLoginError(message);
@@ -254,6 +255,10 @@ export default function App() {
     const identity = await api.fetchSession({email});
     startSession({...identity, revision});
   }
+  async function signup(account) {
+    await api.signup(account);
+    await login(account.email, account.password);
+  }
   async function logout() {
     try {
       await api.logout(session);
@@ -262,7 +267,7 @@ export default function App() {
     if (activeSession.current === session) endSession();
   }
   if (restoring) return <div className="loading-screen" role="status">로그인 상태를 확인하고 있어요.</div>;
-  if (!session) return <Login onLogin={login} error={loginError} setError={setLoginError}/>;
+  if (!session) return <Login onLogin={login} onSignup={signup} error={loginError} setError={setLoginError}/>;
   return <Market key={session.userId} session={session} onSessionLost={message => {
     if (activeSession.current === session) endSession(message);
   }} onLogout={logout}/>;

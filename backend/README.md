@@ -40,6 +40,9 @@ MYSQL_ROOT_PASSWORD=루트비밀번호
 DB_URL=jdbc:mysql://localhost:3306/vstock?serverTimezone=Asia/Seoul&characterEncoding=UTF-8
 DB_USERNAME=vstock
 DB_PASSWORD=비밀번호
+
+# JWT 서명 키. 32바이트 이상 임의 문자열 (예: openssl rand -base64 48). 없으면 앱이 기동하지 않는다
+JWT_SECRET=서명키
 ```
 
 `.env`는 `.gitignore`에 등록되어 있다. 커밋하지 않는다.
@@ -145,7 +148,7 @@ stockMessagePublisher.publishOrderbook(stockId, payload);
 
 > 이 스트림에는 클라이언트가 보내는 경로가 없어서, 가짜 시세를 다른 구독자에게 뿌릴 수 없다. 별도의 STOMP 설정이나 인터셉터도 없다.
 >
-> 스트림은 **아직 인증을 하지 않는다.** 차트·호가창은 공개 구독 대상이고, 주문 세션 인증은 HTTP 주문 경로에 적용된다. 내 주문 알림 같은 개인 스트림을 추가할 때는 기존 세션 쿠키로 `/stream`과 별도 경로에 인증을 건다.
+> 스트림은 **아직 인증을 하지 않는다.** 차트·호가창은 공개 구독 대상이고, JWT 인증은 HTTP 주문 경로에 적용된다. 내 주문 알림 같은 개인 스트림을 추가할 때는 `/stream`과 별도 경로에 JWT 인증을 건다. 브라우저 `EventSource`는 `Authorization` 헤더를 붙일 수 없으므로 fetch 기반 SSE 클라이언트를 쓰거나 스트림 전용 단기 토큰을 발급한다.
 
 ### 연결 유지와 정리
 
@@ -219,28 +222,54 @@ com.example.vstock
 
 ---
 
-## 주문 API
+## 회원가입·로그인 (JWT)
 
-주문자 ID는 로그인 세션의 `@AuthenticationPrincipal`에서 가져온다. 취소는 로그인 회원이 소유한 주문으로 조회 범위를 제한한다.
+세션과 CSRF 토큰을 쓰지 않는다. 로그인하면 액세스 토큰(JWT, HS256)을 받고, 인증이 필요한 요청에 `Authorization: Bearer {accessToken}` 헤더로 보낸다.
 
-### 로그인과 CSRF
+| API | 인증 | 설명 |
+| --- | --- | --- |
+| `POST /users` | - | 회원가입. `{"email","password","name"}` → `201` 회원 정보 |
+| `GET /users/emails/{email}/availability` | - | 이메일 사용 가능 여부 → `{"available": true}` |
+| `POST /auth/login` | - | 로그인. `{"email","password"}` → `200` 토큰 |
+| `GET /users/me` | 필요 | 내 정보(이메일, 이름, 잔고, 투자 원금) |
 
-1. `GET /auth/csrf`에서 세션 쿠키와 응답 JSON의 `headerName`·`token`을 받는다.
-2. 같은 쿠키와 CSRF 헤더를 보내면서 `POST /auth/login`을 호출한다. `email`, `password`는 `application/x-www-form-urlencoded` 본문에 넣는다. 비밀번호는 UTF-8 기준 최대 72바이트다. URL 쿼리나 72바이트 초과 입력은 `400`, 다른 본문 형식은 `415`를 반환한다. 성공은 `204`, 자격 증명 불일치는 `401`이다.
-3. 로그인 응답의 새 세션 쿠키를 사용해 `GET /auth/csrf`를 다시 호출한다. 주문 생성·취소와 `POST /auth/logout`에 새 CSRF 토큰을 보낸다. 로그아웃은 `204`를 반환하고 세션을 무효화한다.
+- 회원가입: 이메일 형식·100자 이하, 비밀번호 8자 이상이면서 UTF-8 기준 72바이트 이하(BCrypt 한도), 이름 20자 이하. 위반하면 `400`, 이미 가입한 이메일이면 `409`다. 이메일은 앞뒤 공백을 지우고 소문자로 저장·비교한다. 초기 잔고와 투자 원금은 1,000만 원(임시값)이다.
+- 로그인 응답: `{"accessToken": "...", "tokenType": "Bearer", "expiresIn": 3600, "userId": 1, "email": "..."}`. 유효 시간은 `vstock.jwt.access-token-validity`(기본 1시간)이다. 이메일·비밀번호 중 무엇이 틀렸는지 구분하지 않고 `401`을 반환한다.
+- 토큰이 없거나 만료·위조됐으면 `401`과 `WWW-Authenticate: Bearer` 헤더를 반환한다. 토큰의 회원 ID와 이메일이 지금 DB의 회원과 다르면(DB를 다시 만든 경우 등) 역시 `401`이다.
+- 인증이 필요한 경로는 `/orders/**`, `/users/me/**`다. 종목·차트 조회, 실시간 스트림, Swagger는 토큰 없이 호출한다.
+- 서버는 토큰을 저장하지 않으므로 로그아웃은 클라이언트가 토큰을 지우는 것으로 처리한다.
+- 서명 키는 환경변수 `JWT_SECRET`(32바이트 이상)으로 주입한다. 키를 바꾸면 이미 발급한 토큰은 모두 무효가 된다.
+- IntelliJ HTTP Client 예시는 `http/users.http`에 있다. 회원가입 → 로그인 순서로 실행하면 토큰이 전역 변수 `accessToken`에 저장되고, `http/orders.http`가 이 토큰을 사용한다.
 
-`GET /auth/csrf`의 응답에는 `token`, `headerName`, `parameterName`, `userId`, `email`이 있다. 로그인된 세션은 `userId`를 숫자, `email`을 문자열로 받고 비로그인 세션은 두 필드 모두 `null`을 받는다.
+## 내 자산 API
 
-로그인 계정은 `users` 테이블에 BCrypt 해시로 준비한다. 기존 평문 비밀번호가 있는 계정은 비밀번호를 재설정해 해시를 저장해야 한다. 회원가입은 별도 작업이다. 브라우저는 같은 출처에서 쿠키를 전달하고, 배포 환경에서는 HTTPS를 사용한다.
+로그인한 회원 본인의 자산을 조회한다(`Authorization: Bearer` 필요). 금액은 원, 수익률은 %(소수 둘째 자리 반올림)다. 현재가는 종목 조회 API와 같이 메모리의 최근 체결가를 우선한다.
 
-로컬 DB에서만 확인할 경우 `htpasswd -nBC 10 vstock-local`을 실행해 테스트 비밀번호의 해시를 만든 뒤, 출력에서 `vstock-local:` 뒤의 해시를 넣는다.
+### 보유 종목 `GET /users/me/stocks`
 
-```sql
-INSERT INTO users (name, email, password, balance, investment, created_at, updated_at)
-VALUES ('로컬 주문 테스트', 'order-local@example.test', '<BCrypt 해시>', 100000, 0, NOW(), NOW());
+```json
+{"stocks": [{"stockId": 1, "stockName": "브이스톡", "quantity": 10, "reservedQuantity": 3, "availableQuantity": 7,
+  "averagePrice": 9000, "currentPrice": 11000, "purchaseAmount": 90000, "valuation": 110000, "profit": 20000, "returnRate": 22.22}]}
 ```
 
-IntelliJ HTTP Client에서는 `backend/http/http-client.private.env.json`에 `local` 환경을 만들고, `orderEmailEncoded`와 `orderPasswordEncoded`에 URL 인코딩한 이메일·비밀번호를 넣는다. CSRF 조회 → 로그인 → 로그인 후 CSRF 조회 순서로 실행한다. 로그인에 사용한 세션 쿠키는 HTTP Client가 이어서 보낸다.
+- 수량이 0인 종목은 빼고 종목 ID 오름차순이다.
+- `reservedQuantity`는 미체결 매도 주문의 남은 수량 합계, `availableQuantity`는 지금 매도 주문할 수 있는 수량이다(주문 접수 검사와 같은 기준).
+- `returnRate = profit / purchaseAmount × 100`
+
+### 계좌 요약 `GET /users/me/account`
+
+```json
+{"balance": 1000000, "reservedCash": 30000, "availableCash": 970000, "stockValuation": 110000,
+  "totalAsset": 1110000, "investment": 1000000, "profit": 110000, "returnRate": 11.00}
+```
+
+- `balance`: 보유 현금. 매수 금액은 체결될 때 차감되므로 미체결 매수에 묶인 금액도 포함한다.
+- `reservedCash`: 미체결 매수 주문의 가격 × 남은 수량 합계, `availableCash = balance - reservedCash`
+- `totalAsset = balance + stockValuation`, `profit = totalAsset - investment`, `returnRate = profit / investment × 100` (원금이 0이면 0)
+
+## 주문 API
+
+주문자 ID는 액세스 토큰으로 인증한 `@AuthenticationPrincipal`에서 가져온다. 취소는 로그인 회원이 소유한 주문으로 조회 범위를 제한한다.
 
 ### 매수·매도 요청
 
@@ -263,8 +292,8 @@ IntelliJ HTTP Client에서는 `backend/http/http-client.private.env.json`에 `lo
 - 매수는 모든 종목의 미체결 매수 예약금을 잔고에서 제외하고 검사한다.
 - 매도는 해당 종목의 미체결 매도 예약 수량을 보유 수량에서 제외하고 검사한다.
 - 같은 회원의 주문 생성·취소는 회원 행 잠금과 하나의 트랜잭션으로 처리한다.
-- `Idempotency-Key`는 선택이다. 한 주문 시도에 키 하나를 발급하고 응답을 받지 못했을 때 같은 키를 사용한다. 키는 대소문자를 구분하며 영문자, 숫자, `.`, `_`, `~`, `-`로 된 1~128자다. 회원별로 첫 주문 결과의 HTTP 상태와 본문을 저장하며, 이후 같은 키로 보낸 요청에는 현재 체결·취소 상태나 새 요청 본문과 관계없이 저장된 결과를 반환한다. 주문 단계에서 확정한 오류 응답은 `{"message":"..."}` 형식이다. 인증·CSRF·회원 헤더·본문 검증은 요청마다 적용한다.
-- 주문 생성·취소에 `X-Expected-User-Id`를 선택으로 보낼 수 있다. 주문을 시작할 때 확인한 회원 ID를 10진 문자열로 보낸다. 현재 세션 회원과 다르면 `409 Conflict` 및 `{"code":"USER_MISMATCH"}`를 반환하고 주문을 변경하지 않는다. 주문의 소유자는 세션에서 확인한다.
+- `Idempotency-Key`는 선택이다. 한 주문 시도에 키 하나를 발급하고 응답을 받지 못했을 때 같은 키를 사용한다. 키는 대소문자를 구분하며 영문자, 숫자, `.`, `_`, `~`, `-`로 된 1~128자다. 회원별로 첫 주문 결과의 HTTP 상태와 본문을 저장하며, 이후 같은 키로 보낸 요청에는 현재 체결·취소 상태나 새 요청 본문과 관계없이 저장된 결과를 반환한다. 주문 단계에서 확정한 오류 응답은 `{"message":"..."}` 형식이다. 인증·회원 헤더·본문 검증은 요청마다 적용한다.
+- 주문 생성·취소에 `X-Expected-User-Id`를 선택으로 보낼 수 있다. 주문을 시작할 때 확인한 회원 ID를 10진 문자열로 보낸다. 현재 토큰의 회원과 다르면 `409 Conflict` 및 `{"code":"USER_MISMATCH"}`를 반환하고 주문을 변경하지 않는다. 주문의 소유자는 토큰에서 확인한다.
 
 ### 매수·매도 취소
 
@@ -279,15 +308,28 @@ IntelliJ HTTP Client에서는 `backend/http/http-client.private.env.json`에 `lo
 
 주문 접수·취소는 실제 잔고와 보유 수량을 증감하지 않는다. 예약은 `PENDING` 주문의 `quantity - filledQuantity`로 계산한다. 실제 잔고·보유 수량·체결 수량은 엔진 체결이 정산될 때 바뀐다([체결 엔진 연동](#체결-엔진-연동)).
 
+### 호가 조회 `GET /stocks/{stockId}/orderbook`
+
+```json
+{"stockId": 1, "asks": [{"price": 10010, "quantity": 5}], "bids": [{"price": 9990, "quantity": 10}]}
+```
+
+- 회원·봇의 미체결(`PENDING`) 주문의 남은 수량을 가격별로 합친 값이다. 체결 엔진의 호가와 같은 기준이다(엔진 복구 때 이 값으로 엔진 호가를 대조한다).
+- `asks`는 낮은 가격부터, `bids`는 높은 가격부터 최대 5단계. 인증은 필요 없고, 없는 종목은 `404`다.
+- 실시간 변경은 `/stream?topics=orderbook:{stockId}`로 같은 형태를 받는다. 구독 중인 종목만 `vstock.stream.orderbook-flush-millis`(기본 500ms)마다 다시 계산해 바뀌었을 때만 보낸다. 화면을 열 때는 REST로 먼저 받는다.
+
 ### 현재가 조회
 
 `GET /stocks/{stockId}`는 [종목 스냅샷](#실시간-스트림-sse)을 사용한다. 주문 접수·취소는 시세를 바꾸지 않는다.
 
+`GET /stocks`는 전체 종목을 종목 ID 오름차순으로 반환한다: `{"stocks": [{"stockId", "name", "sector", "currentPrice", "basePrice"}]}`. 종목 하나의 응답(`GET /stocks/{stockId}`)도 같은 필드다.
+
+- `basePrice`(기준가): 장중에는 직전 폐장의 종가(전일 종가)이고 가격제한폭(±30%)의 기준이다. 폐장하면 그날 종가로 바뀐다. 등락률은 `(currentPrice - basePrice) / basePrice`로 계산할 수 있다.
+
 ### 주문 응답과 확인 방법
 
 - 잘못된 입력: `400 Bad Request`
-- 로그인 세션 없음 또는 로그인 자격 증명 오류: `401 Unauthorized` (유효한 CSRF 헤더를 보낸 요청)
-- CSRF 헤더 누락 또는 불일치: `403 Forbidden`
+- 액세스 토큰 없음·만료·위조: `401 Unauthorized`
 - 없는 회원·종목·주문 또는 로그인 회원이 소유하지 않은 주문: `404 Not Found`
 - 잔고·보유 수량 부족 또는 취소 불가능한 상태: `409 Conflict`
 - 체결 엔진에 연결되지 않음: `503 Service Unavailable`

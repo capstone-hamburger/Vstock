@@ -1,0 +1,31 @@
+@baseUrl = http://localhost:8080
+
+### 이메일 사용 가능 여부
+GET {{baseUrl}}/users/emails/local-user@example.test/availability
+
+### 회원가입 (이미 가입했으면 409)
+POST {{baseUrl}}/users
+Content-Type: application/json
+
+{
+  "email": "local-user@example.test",
+  "password": "local-password",
+  "name": "로컬회원"
+}
+
+### 로그인 → 액세스 토큰을 전역 변수 accessToken에 저장한다
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "local-user@example.test",
+  "password": "local-password"
+}
+
+> {%
+    if (response.status === 200) client.global.set("accessToken", response.body.accessToken);
+%}
+
+### 내 정보
+GET {{baseUrl}}/users/me
+Authorization: Bearer {{accessToken}}
