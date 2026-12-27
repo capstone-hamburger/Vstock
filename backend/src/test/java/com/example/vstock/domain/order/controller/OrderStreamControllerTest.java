@@ -60,16 +60,18 @@ class OrderStreamControllerTest {
     void 티켓으로_한_번_연결하고_다시_쓰거나_없으면_401이다() throws Exception {
         String ticket = ticketService.issue(user.getUserId());
 
-        mockMvc.perform(get("/stream/orders").param("ticket", ticket)).andExpect(request().asyncStarted());
-        mockMvc.perform(get("/stream/orders").param("ticket", ticket)).andExpect(status().isUnauthorized());
-        mockMvc.perform(get("/stream/orders")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/stream").param("ticket", ticket)).andExpect(request().asyncStarted());
+        mockMvc.perform(get("/stream").param("ticket", ticket)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/stream").param("ticket", "")).andExpect(status().isUnauthorized());
+        // 티켓이 없으면 기존 시세 스트림 그대로다
+        mockMvc.perform(get("/stream").param("topics", "price:1")).andExpect(request().asyncStarted());
     }
 
     @Test
     void 탈퇴했거나_없는_회원의_티켓은_401이다() throws Exception {
         String ticket = ticketService.issue(Long.MAX_VALUE);
 
-        mockMvc.perform(get("/stream/orders").param("ticket", ticket)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/stream").param("ticket", ticket)).andExpect(status().isUnauthorized());
     }
 
     @Test
