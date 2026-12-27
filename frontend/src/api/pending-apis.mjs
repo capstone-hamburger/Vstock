@@ -2,6 +2,5 @@
 export const pendingApis = {
   orders: {method: 'GET', path: '/users/me/orders', purpose: '내 주문 목록·체결 수량·평균 체결가 (서버가 404면 준비 중으로 표시)'},
   orderTrades: {method: 'GET', path: '/users/me/orders/{orderId}/trades', purpose: '주문별 체결 목록'},
-  competitions: {method: 'GET', path: '/competitions', purpose: '투자 대회와 순위'},
   news: {method: 'GET', path: '/news', purpose: '시장 뉴스'},
 };

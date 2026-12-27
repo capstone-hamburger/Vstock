@@ -33,7 +33,7 @@ npm run build    # dist/ 에 생성
 
 | 이름 | 기본값 | 설명 |
 | --- | --- | --- |
-| `VITE_API_TARGET` | `http://localhost:8080` | 개발 서버가 `/auth`, `/orders`, `/stocks`, `/users`, `/stream`을 넘길 백엔드 주소 |
+| `VITE_API_TARGET` | `http://localhost:8080` | 개발 서버가 `/auth`, `/competitions`, `/orders`, `/stocks`, `/users`, `/stream`을 넘길 백엔드 주소 |
 
 다른 포트의 백엔드를 쓰려면 `VITE_API_TARGET=http://localhost:18080 npm run dev`처럼 지정한다.
 
@@ -89,7 +89,7 @@ src/
 
 ## 배포 (Vercel)
 
-Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 같은 출처의 상대 경로(`/auth`, `/orders`, `/stocks`, `/users`, `/stream`)로 부르므로, `vercel.json`의 rewrites가 이 경로를 운영 백엔드(`http://34.64.200.89`)로 넘긴다. 개발 서버의 Vite 프록시와 같은 역할이다. 백엔드는 HTTP만 열려 있어 HTTPS 페이지에서 직접 부르면 브라우저가 막기 때문에 rewrites를 거친다. 백엔드 주소가 바뀌면 이 파일을 함께 바꾼다.
+Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 같은 출처의 상대 경로(`/auth`, `/competitions`, `/orders`, `/stocks`, `/users`, `/stream`)로 부르므로, `vercel.json`의 rewrites가 이 경로를 운영 백엔드(`http://34.64.200.89`)로 넘긴다. 개발 서버의 Vite 프록시와 같은 역할이다. 백엔드는 HTTP만 열려 있어 HTTPS 페이지에서 직접 부르면 브라우저가 막기 때문에 rewrites를 거친다. 백엔드 주소가 바뀌면 이 파일을 함께 바꾼다.
 
 ## 화면별 API
 
@@ -101,6 +101,7 @@ Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 �
 | 주문 패널·내 자산 | `GET /users/me/account`, `GET /users/me/stocks` | 주문 가능 금액·예약금·매도 가능 수량. 주문·주문 알림 때와 30초마다 다시 받고, 평가액·손익은 실시간 현재가로 화면에서 다시 계산한다 |
 | 자산 추이 | `GET /users/me/equity-history?days=30` | 폐장한 날의 기록에 오늘 실시간 총자산을 이어 그린다 |
 | 주문 알림 | `POST /users/me/stream-tickets` → `GET /stream?ticket=` | 아래 참고 |
+| 투자 대회 | `GET /competitions`, `GET /competitions/{id}/leaderboard?cohort=` | 대회·구분(전체기간·중도 참가)을 바꿀 때마다 순위표를 받는다. 로그인 토큰을 실어 내 순위(`me`)를 함께 받는다 |
 
 ### 주문 알림 스트림
 
@@ -112,7 +113,6 @@ Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 �
 
 | 요청 | 쓰는 곳 |
 | --- | --- |
-| `GET /competitions` | 투자 대회와 순위 |
 | `GET /news` | 시장 뉴스 |
 
 그 밖에 시장가 주문은 서버가 지원하지 않아 비활성화했다. 오류 응답 본문에 `message`가 없어(Spring 기본 설정) 상태 코드별 문구로 대신 표시한다.
