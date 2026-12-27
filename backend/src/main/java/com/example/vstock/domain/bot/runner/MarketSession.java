@@ -28,6 +28,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import com.example.vstock.domain.bot.event.MarketClosedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -45,7 +47,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   엔진이 다시 준비되면 봇 주문을 엔진을 거쳐 전부 취소하고 봇을 다시 시작한다
  * 폐장 (장 시간이 지났는데 개장 상태)
  *   ① 봇 중지 → ② 봇 미체결 주문 취소(엔진 미연결이면 다음 개장 때 정리) → ③ 종가 → 다음 날 기준가
- *   ④ 일별 요약 CSV
+ *   ④ 일별 요약 CSV → ⑤ {@link MarketClosedEvent} 발행 (회원 일별 자산 기록)
  * </pre>
  *
  * <p>장중에는 시장 검증 로그(CSV)를 분 단위로 남긴다({@link MarketLogRecorder}).
@@ -74,6 +76,7 @@ public class MarketSession {
     private final LatestPriceStore latestPriceStore;
     private final MarketLogRecorder marketLogRecorder;
     private final TransactionTemplate transactionTemplate;
+    private final ApplicationEventPublisher events;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().name("market-session").daemon(true).factory());
@@ -89,7 +92,8 @@ public class MarketSession {
                          StockRepository stockRepository, BotRepository botRepository,
                          BotParameterService botParameterService, BotOrderService botOrderService,
                          BotRunner botRunner, EngineGateway gateway, LatestPriceStore latestPriceStore,
-                         MarketLogRecorder marketLogRecorder, PlatformTransactionManager transactionManager) {
+                         MarketLogRecorder marketLogRecorder, PlatformTransactionManager transactionManager,
+                         ApplicationEventPublisher events) {
         this.clock = clock;
         this.marketRules = marketRules;
         this.botProperties = botProperties;
@@ -102,6 +106,7 @@ public class MarketSession {
         this.latestPriceStore = latestPriceStore;
         this.marketLogRecorder = marketLogRecorder;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.events = events;
     }
 
     /** 전용 스레드에 확인을 넘긴다. 앞선 확인이 아직 끝나지 않았으면 이번 확인은 건너뛴다. */
@@ -220,6 +225,8 @@ public class MarketSession {
         waitingForEngine = false;
         todayBots = List.of();
         log.info("폐장: stockId={} 종가={} → 다음 날 기준가", stockId, closePrice);
+        // ⑤ 폐장 후속 작업(회원 일별 자산 기록 등). 장 상태를 모두 정리한 뒤에 알린다
+        events.publishEvent(new MarketClosedEvent(LocalDateTime.now(clock).toLocalDate(), stockId, closePrice));
     }
 
     private Map<Persona, Map<BotSide, DecisionParameter>> parametersByPersona(Map<Long, DecisionParameter> parameters) {
