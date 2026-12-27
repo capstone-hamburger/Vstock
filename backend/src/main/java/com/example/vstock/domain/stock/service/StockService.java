@@ -3,6 +3,7 @@ package com.example.vstock.domain.stock.service;
 import com.example.vstock.domain.stock.dto.CandleResponse;
 import com.example.vstock.domain.stock.dto.FindCandleListResponse;
 import com.example.vstock.domain.stock.dto.FindStockListResponse;
+import com.example.vstock.domain.stock.dto.StockProfileResponse;
 import com.example.vstock.domain.stock.dto.StockResponse;
 import com.example.vstock.domain.stock.entity.CandleInterval;
 import com.example.vstock.domain.stock.entity.Stock;
@@ -47,6 +48,14 @@ public class StockService {
 
         long currentPrice = latestPriceStore.findPrice(stockId).orElse(stock.getCurrentPrice());
         return StockResponse.of(stock, currentPrice);
+    }
+
+    /** 기업 소개. */
+    public StockProfileResponse findStockProfile(Long stockId) {
+        return stockRepository.findById(stockId)
+                .map(StockProfileResponse::from)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "존재하지 않는 종목입니다. stockId=" + stockId));
     }
 
     /** 전체 종목과 현재가. 현재가 기준은 {@link #findStockById(Long)}와 같다. */
