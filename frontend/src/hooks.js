@@ -1,5 +1,5 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
-import {dailyStats} from './api/vstock.mjs';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {dailyStats, toOrderBook} from './api/vstock.mjs';
 import {mergeCandle, seriesFromResponse} from './lib/chart.mjs';
 import {createOrderFeed, initialFeedState, ORDER_IDLE_REFRESH_MS} from './lib/order-feed.mjs';
 
@@ -79,6 +79,106 @@ export function useCandles(api, stream, stockId, period) {
     return () => { active = false; stop?.(); };
   }, [api, stream, stockId, period, reconnect]);
   return chart;
+}
+
+/**
+ * 선택한 종목의 호가. 구독을 먼저 걸고 REST 스냅샷을 받는다. 스냅샷보다 먼저 온 스트림 메시지가 있으면
+ * 그쪽이 더 새 값이라 스냅샷을 버린다. 스트림은 바뀐 경우에만 오므로 다시 연결되면 스냅샷을 다시 받는다.
+ * 반환: {book, loading, error}. book은 {asks, bids}.
+ */
+export function useOrderBook(api, stream, stockId) {
+  const [state, setState] = useState({book: null, loading: true, error: ''});
+  const reconnect = useReconnectKey(stream);
+  useEffect(() => {
+    if (!stockId) return;
+    let active = true, streamed = false;
+    setState(previous => ({book: previous.book?.stockId === stockId ? previous.book : null, loading: true, error: ''}));
+    const stop = stream?.subscribeOrderbook(stockId, message => {
+      if (!active || message?.stockId !== stockId) return;
+      streamed = true;
+      setState({book: toOrderBook(message), loading: false, error: ''});
+    });
+    api.fetchOrderBook(stockId).then(book => {
+      if (active && !streamed) setState({book, loading: false, error: ''});
+    }).catch(failure => {
+      if (active && !streamed) setState(previous => ({...previous, loading: false, error: failure.message}));
+    });
+    return () => { active = false; stop?.(); };
+  }, [api, stream, stockId, reconnect]);
+  return state;
+}
+
+/** 화면이 보이는 동안 ms마다 fn을 부른다. */
+function useVisibleInterval(fn, ms) {
+  const latest = useRef(fn);
+  latest.current = fn;
+  useEffect(() => {
+    const timer = setInterval(() => { if (!pageHidden()) latest.current(); }, ms);
+    const onVisibility = () => { if (!pageHidden()) latest.current(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [ms]);
+}
+
+export const ACCOUNT_REFRESH_MS = 30000;
+const ACCOUNT_COALESCE_MS = 300;
+
+/**
+ * 내 계좌(잔고·예약금·보유 종목). 주문 알림처럼 계좌가 바뀌는 신호가 오면 refresh()를 부르고,
+ * 짧은 간격의 요청은 하나로 합친다. 평가액은 화면에서 실시간 현재가로 다시 계산한다(liveAccount).
+ * 반환: {account, error, refresh}. 처음 받기 전이면 account는 null.
+ */
+export function useAccount(api, session, {onSessionLost} = {}) {
+  const [state, setState] = useState({account: null, error: ''});
+  const lost = useRef(onSessionLost);
+  lost.current = onSessionLost;
+  const pending = useRef({timer: null, running: false, again: false});
+  const load = useCallback(async () => {
+    const control = pending.current;
+    if (control.running) { control.again = true; return; }
+    control.running = true;
+    try {
+      const account = await api.fetchAccount(session);
+      setState({account, error: ''});
+    } catch (failure) {
+      if (failure?.status === 401 || failure?.code === 'USER_MISMATCH') { lost.current?.(failure); return; }
+      setState(previous => ({...previous, error: failure.message}));
+    } finally {
+      control.running = false;
+      if (control.again) { control.again = false; load(); }
+    }
+  }, [api, session]);
+  const refresh = useCallback(() => {
+    const control = pending.current;
+    if (control.timer !== null) return;
+    control.timer = setTimeout(() => { control.timer = null; load(); }, ACCOUNT_COALESCE_MS);
+  }, [load]);
+  useEffect(() => {
+    load();
+    const control = pending.current;
+    return () => { if (control.timer !== null) clearTimeout(control.timer); control.timer = null; };
+  }, [load]);
+  useVisibleInterval(refresh, ACCOUNT_REFRESH_MS);
+  return {...state, refresh};
+}
+
+/** 최근 days일의 일별 자산 기록. 하루 한 번(폐장 때) 쌓이므로 화면을 열 때 한 번 받는다. */
+export function useEquityHistory(api, session, days = 30, {onSessionLost} = {}) {
+  const [state, setState] = useState({history: null, error: ''});
+  const lost = useRef(onSessionLost);
+  lost.current = onSessionLost;
+  useEffect(() => {
+    let active = true;
+    api.fetchEquityHistory({days}, session)
+      .then(history => { if (active) setState({history, error: ''}); })
+      .catch(failure => {
+        if (!active) return;
+        if (failure?.status === 401 || failure?.code === 'USER_MISMATCH') { lost.current?.(failure); return; }
+        setState({history: null, error: failure.message});
+      });
+    return () => { active = false; };
+  }, [api, session, days]);
+  return state;
 }
 
 const pageHidden = () => typeof document !== 'undefined' && document.hidden;

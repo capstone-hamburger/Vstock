@@ -9,18 +9,90 @@ const ENGINE_UNAVAILABLE_MESSAGE = '체결 엔진에 연결되지 않았습니�
 const sectorLabels = {FINANCE: '금융', IT: 'IT', MEDICAL: '의료'};
 const sectorColors = {FINANCE: '#f0ab50', IT: '#6c8ef5', MEDICAL: '#67b99c'};
 
-/** GET /stocks/{id} 응답 → 화면용 종목. previousClose·당일 통계는 일봉으로 따로 채운다. */
+/**
+ * GET /stocks, GET /stocks/{id}의 종목 → 화면용 종목.
+ * previousClose는 서버 기준가(basePrice: 장중엔 전일 종가)이고, 당일 통계는 일봉으로 따로 채운다.
+ */
 export function toStock(response) {
+  const basePrice = Number.isSafeInteger(response.basePrice) && response.basePrice > 0 ? response.basePrice : null;
   return {
     id: response.stockId,
     name: response.name,
+    symbol: typeof response.symbol === 'string' && response.symbol ? response.symbol : null,
     sector: sectorLabels[response.sector] || response.sector,
     sectorCode: response.sector,
     color: sectorColors[response.sector] || '#3182f6',
     price: response.currentPrice,
-    previousClose: response.currentPrice,
+    basePrice,
+    previousClose: basePrice ?? response.currentPrice,
     session: {traded: false, high: null, low: null, volume: 0},
   };
+}
+
+const safeInt = value => Number.isSafeInteger(value) ? value : 0;
+const rate = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+
+/** GET /users/me/account + GET /users/me/stocks → 화면용 계좌. 금액은 원, 수익률은 %. */
+export function toAccount(summary, holdings) {
+  return {
+    balance: safeInt(summary.balance),
+    reservedCash: safeInt(summary.reservedCash),
+    availableCash: safeInt(summary.availableCash),
+    stockValuation: safeInt(summary.stockValuation),
+    totalAsset: safeInt(summary.totalAsset),
+    investment: safeInt(summary.investment),
+    profit: safeInt(summary.profit),
+    returnRate: rate(summary.returnRate),
+    holdings: holdings.map(item => ({
+      stockId: item.stockId,
+      stockName: item.stockName ?? null,
+      quantity: safeInt(item.quantity),
+      reserved: safeInt(item.reservedQuantity),
+      available: safeInt(item.availableQuantity),
+      averagePrice: safeInt(item.averagePrice),
+      currentPrice: safeInt(item.currentPrice),
+      purchaseAmount: safeInt(item.purchaseAmount),
+      valuation: safeInt(item.valuation),
+      profit: safeInt(item.profit),
+      returnRate: rate(item.returnRate),
+    })),
+  };
+}
+
+const returnRateOf = (profit, base) => base > 0 ? Math.round(profit / base * 10000) / 100 : 0;
+
+/**
+ * 받은 계좌를 실시간 현재가로 다시 평가한다. 현금·예약금·원금은 그대로 두고 주식 평가액·손익·수익률만 바꾼다.
+ * 서버와 같은 규칙(수익률은 소수 둘째 자리 반올림, 원금이 0이면 0)이다.
+ */
+export function liveAccount(account, stocks = []) {
+  if (!account) return null;
+  const prices = new Map(stocks.map(stock => [stock.id, stock.price]));
+  const holdings = account.holdings.map(item => {
+    const price = Number.isSafeInteger(prices.get(item.stockId)) ? prices.get(item.stockId) : item.currentPrice;
+    const valuation = price * item.quantity, profit = valuation - item.purchaseAmount;
+    return {...item, currentPrice: price, valuation, profit, returnRate: returnRateOf(profit, item.purchaseAmount)};
+  });
+  const stockValuation = holdings.reduce((sum, item) => sum + item.valuation, 0);
+  const totalAsset = account.balance + stockValuation, profit = totalAsset - account.investment;
+  return {...account, holdings, stockValuation, totalAsset, profit, returnRate: returnRateOf(profit, account.investment)};
+}
+
+/** GET /users/me/equity-history의 하루 → 화면용 기록. */
+export function toEquityPoint(response) {
+  return {date: response.date, totalAsset: safeInt(response.totalAsset), balance: safeInt(response.balance),
+    stockValuation: safeInt(response.stockValuation), investment: safeInt(response.investment),
+    profit: safeInt(response.profit), returnRate: rate(response.returnRate)};
+}
+
+const toLevels = levels => Array.isArray(levels)
+  ? levels.filter(level => Number.isSafeInteger(level?.price) && Number.isSafeInteger(level?.quantity))
+    .map(level => ({price: level.price, quantity: level.quantity}))
+  : [];
+
+/** 호가 응답(REST, orderbook:{id} 스트림 공통) → {stockId, asks(낮은 가격부터), bids(높은 가격부터)}. */
+export function toOrderBook(response) {
+  return {stockId: response?.stockId ?? null, asks: toLevels(response?.asks), bids: toLevels(response?.bids)};
 }
 
 /**
@@ -71,7 +143,8 @@ export function dailyStats(stock, dailyCandles, now = Date.now()) {
   const previous = today ? dailyCandles.at(-2) : last;
   return {
     ...stock,
-    previousClose: previous?.close ?? today?.open ?? stock.price,
+    // 서버 기준가가 있으면 그 값을 쓴다(봉이 없는 날에도 맞다). 없으면 일봉으로 추정한다.
+    previousClose: stock.basePrice ?? previous?.close ?? today?.open ?? stock.price,
     session: today
       ? {traded: today.volume > 0, high: today.high, low: today.low, volume: today.volume}
       : {traded: false, high: null, low: null, volume: 0},
@@ -135,17 +208,77 @@ export function createVstockApi(client) {
     return toStock(await request(`/stocks/${encodeURIComponent(stockId)}`));
   }
 
-  /**
-   * 종목 목록. 서버에 목록 API(GET /stocks)가 아직 없어 1번부터 404가 나올 때까지 차례로 조회한다.
-   * 목록 API가 생기면 이 함수만 바꾼다.
-   */
-  async function fetchStocks({maxProbe = 20} = {}) {
-    const stocks = [];
-    for (let id = 1; id <= maxProbe; id++) {
-      try { stocks.push(await fetchStock(id)); }
-      catch (error) { if (error.status === 404) break; throw error; }
+  /** GET /stocks. 종목 ID 오름차순. */
+  async function fetchStocks() {
+    const data = await request('/stocks');
+    if (!data || !Array.isArray(data.stocks) || !data.stocks.every(stock => positiveId(stock?.stockId))) {
+      throw new ApiError('종목 목록 응답을 읽지 못했어요.');
     }
-    return stocks;
+    return data.stocks.map(toStock);
+  }
+
+  /** GET /stocks/{id}/profile. 기업 소개 문구가 아직 없으면 description은 null이다. */
+  async function fetchCompany(stockId) {
+    const data = await request(`/stocks/${encodeURIComponent(stockId)}/profile`);
+    if (data?.stockId !== stockId) throw new ApiError('기업 소개 응답을 읽지 못했어요.');
+    return {
+      stockId, name: data.name, symbol: data.symbol || null,
+      sector: data.sectorName || sectorLabels[data.sector] || data.sector,
+      description: typeof data.description === 'string' && data.description.trim() ? data.description : null,
+    };
+  }
+
+  /** GET /stocks/{id}/orderbook. 이후 변경은 스트림의 orderbook:{id}로 같은 형태를 받는다. */
+  async function fetchOrderBook(stockId) {
+    const data = await request(`/stocks/${encodeURIComponent(stockId)}/orderbook`);
+    if (data?.stockId !== stockId) throw new ApiError('호가 응답을 읽지 못했어요.');
+    return toOrderBook(data);
+  }
+
+  async function mine(path, session, read) {
+    try {
+      return read(await request(path, {session}));
+    } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      throw error;
+    }
+  }
+
+  /** GET /users/me/account와 GET /users/me/stocks를 함께 받아 계좌 하나로 합친다. */
+  async function fetchAccount(session) {
+    const [summary, holdings] = await Promise.all([
+      mine('/users/me/account', session, data => {
+        if (!data || !Number.isSafeInteger(data.availableCash)) throw new ApiError('계좌 응답을 읽지 못했어요.');
+        return data;
+      }),
+      mine('/users/me/stocks', session, data => {
+        if (!data || !Array.isArray(data.stocks) || !data.stocks.every(item => positiveId(item?.stockId))) {
+          throw new ApiError('보유 종목 응답을 읽지 못했어요.');
+        }
+        return data.stocks;
+      }),
+    ]);
+    return toAccount(summary, holdings);
+  }
+
+  /** GET /users/me/equity-history. 폐장한 날의 기록만 날짜 오름차순으로 있다. */
+  async function fetchEquityHistory({days = 30} = {}, session) {
+    return mine(`/users/me/equity-history?days=${encodeURIComponent(days)}`, session, data => {
+      if (!data || !Array.isArray(data.history)) throw new ApiError('자산 기록 응답을 읽지 못했어요.');
+      return data.history.map(toEquityPoint);
+    });
+  }
+
+  /** POST /users/me/stream-tickets. 주문 알림 스트림(/stream?ticket=)에 한 번 쓰는 30초짜리 티켓. */
+  async function createStreamTicket(session) {
+    try {
+      const data = await request('/users/me/stream-tickets', {method: 'POST', session});
+      if (typeof data?.ticket !== 'string' || !data.ticket) throw new ApiError('스트림 티켓 응답을 읽지 못했어요.');
+      return data.ticket;
+    } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      throw error;
+    }
   }
 
   /** GET /stocks/{id}/candles. 응답의 candles는 시간 오름차순이고 마지막 봉은 진행 중일 수 있다. */
@@ -236,5 +369,8 @@ export function createVstockApi(client) {
     }
   }
 
-  return {login, signup, logout, fetchSession, fetchStock, fetchStocks, fetchCandles, createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades};
+  return {
+    login, signup, logout, fetchSession, fetchStock, fetchStocks, fetchCompany, fetchOrderBook, fetchCandles,
+    createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades, fetchAccount, fetchEquityHistory, createStreamTicket,
+  };
 }

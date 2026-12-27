@@ -310,3 +310,18 @@ test('멈춘 뒤 도착한 응답과 예약은 버린다', async () => {
   assert.equal(calls.length, 1);
   assert.equal(changes.length, seen);
 });
+
+test('알림으로 받은 주문은 받은 범위 안에서만 반영한다', async () => {
+  const {load, calls} = deferredLoader();
+  const feed = createOrderFeed({load, minIntervalMs: 0});
+  assert.equal(feed.applyEvent(o(30)), false); // 첫 페이지 전
+  feed.start();
+  calls[0].resolve({orders: [o(30), o(25), o(20)], nextCursor: 20});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(feed.applyEvent(o(31)), true);
+  assert.equal(feed.applyEvent(o(25, 'CANCELED')), true);
+  assert.equal(feed.applyEvent(o(10)), false); // 아직 받지 않은 페이지
+  assert.deepEqual(ids(feed.state.orders), [31, 30, 25, 20]);
+  assert.equal(feed.state.orders.find(order => order.id === 25).status, 'CANCELED');
+  feed.stop();
+});
