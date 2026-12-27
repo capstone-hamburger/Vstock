@@ -43,4 +43,10 @@ class StreamTopicTest {
         }
         assertThatThrownBy(() -> StreamTopic.parse(null)).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @org.junit.jupiter.api.Test
+    void 호가_토픽에서_종목_ID를_꺼낸다() {
+        assertThat(StreamTopic.parseOrderbookStockId("orderbook:12")).isEqualTo(12L);
+        assertThatThrownBy(() -> StreamTopic.parseOrderbookStockId("price:12")).isInstanceOf(IllegalArgumentException.class);
+    }
 }
