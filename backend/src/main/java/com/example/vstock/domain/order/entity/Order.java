@@ -5,7 +5,9 @@ import com.example.vstock.domain.stock.entity.Stock;
 import com.example.vstock.domain.user.entity.User;
 import com.example.vstock.global.common.BaseTimeEntity;
 import jakarta.persistence.Column;
+import com.example.vstock.domain.order.event.OrderChangeListener;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
@@ -42,6 +44,7 @@ import lombok.NoArgsConstructor;
         }
 )
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
+@EntityListeners(OrderChangeListener.class)
 public class Order extends BaseTimeEntity {
 
     @Id

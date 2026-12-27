@@ -17,6 +17,7 @@ import com.example.vstock.infra.engine.EngineGateway;
 import com.example.vstock.infra.engine.EngineProperties;
 import com.example.vstock.infra.engine.EngineUnavailableException;
 import java.math.RoundingMode;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,19 +68,35 @@ public class OrderService {
 
         boolean hasMore = rows.size() > size;
         List<Order> page = rows.subList(0, Math.min(rows.size(), size));
-        List<Long> orderIds = page.stream().map(Order::getOrderId).toList();
+        Long nextCursor = hasMore ? page.getLast().getOrderId() : null;
+        return new FindOrderListResponse(summarize(page), nextCursor);
+    }
+
+    /**
+     * 주문 ID들의 요약. 주문 목록과 같은 형태이고, 주문 ID 오름차순이다. 없는 ID와 봇 주문은 빠진다.
+     * 주문 알림 스트림이 바뀐 주문을 보낼 때 쓴다.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<OrderSummaryResponse> findOrderSummaries(Collection<Long> orderIds) {
+        if (orderIds.isEmpty()) {
+            return List.of();
+        }
+        List<Order> orders = orderRepository.findUserOrdersByIds(orderIds);
+        return summarize(orders);
+    }
+
+    private List<OrderSummaryResponse> summarize(List<Order> orders) {
+        List<Long> orderIds = orders.stream().map(Order::getOrderId).toList();
         Map<Long, Long> averagePrices = new HashMap<>();
         for (var totals : tradeRepository.findOrderFillTotals(orderIds)) {
             long averagePrice = totals.amount().divide(totals.quantity(), 0, RoundingMode.HALF_UP).longValueExact();
             averagePrices.put(totals.orderId(), averagePrice);
         }
         Map<Long, Boolean> readyStocks = new HashMap<>();
-        List<OrderSummaryResponse> orders = page.stream()
+        return orders.stream()
                 .map(order -> OrderSummaryResponse.from(order, averagePrices.get(order.getOrderId()),
                         isCancelable(order, readyStocks)))
                 .toList();
-        Long nextCursor = hasMore ? orderIds.getLast() : null;
-        return new FindOrderListResponse(orders, nextCursor);
     }
 
     // deleteOrder와 같은 조건이다. DB 전용 주문은 엔진 설정과 상관없이 DB에서 바로 취소하고, 엔진 관리 주문은
