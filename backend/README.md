@@ -353,6 +353,18 @@ com.example.vstock
 
 ---
 
+### 내 주문 알림 스트림
+
+브라우저 `EventSource`는 `Authorization` 헤더를 붙일 수 없고, 액세스 토큰을 URL에 넣으면 접근 로그에 남는다. 그래서 일회용 티켓으로 연결한다.
+
+1. `POST /users/me/stream-tickets` (Bearer 필요) → `201 {"ticket": "...", "expiresIn": 30}`
+2. `GET /stream/orders?ticket=...` → SSE. 티켓은 30초 안에 한 번만 쓸 수 있고, 없거나 만료됐거나 이미 썼으면 `401`이다.
+
+- 이벤트 이름은 `orders:{userId}`, 데이터는 주문 목록(`GET /users/me/orders`)의 항목과 같은 형태다. 접수·체결(부분체결 포함)·취소·거절·엔진 동기화로 주문이 바뀔 때마다 온다.
+- 변경은 커밋 뒤에 모아 `vstock.stream.order-flush-millis`(기본 200ms)마다 보낸다. 같은 주문이 그 사이 여러 번 바뀌면 마지막 상태만 간다.
+- 티켓이 일회용이라 브라우저 자동 재연결은 `401`로 실패한다. 끊기면 연결을 닫고 새 티켓을 받아 다시 연결한 뒤, 놓친 변경은 주문 목록 API로 다시 받는다.
+- 일반 스트림(`/stream?topics=`)으로는 `orders:` 토픽을 구독할 수 없다. 티켓은 서버 메모리에만 있어 서버가 여러 대가 되면 공유 저장소가 필요하다.
+
 ## 체결 엔진 연동
 
 엔진은 별도 저장소 [stock-matching-engine](https://github.com/capstone-hamburger/stock-matching-engine)의 C++ 서버다. 계약은 그 저장소의 `docs/backend-json-api.md`(develop `ad4a54f` 기준)를 따른다. 연결 코드는 `infra/engine`, 정산은 `domain/order/service`에 있다.
