@@ -38,6 +38,18 @@ public class BotParameterService {
     private final MarketRules marketRules;
 
     /**
+     * 공급자가 오늘의 값을 준비하게 한다(LLM 호출 등). 응답을 기다리는 동안 DB 연결을 잡고 있지 않도록 트랜잭션 밖에서
+     * {@link #applyTodayParameters}보다 먼저 호출한다. 실패하면 경고만 남기고, 봇은 이전 값으로 돈다.
+     */
+    public void prepareTodayParameters(Stock stock) {
+        try {
+            botParameterProvider.prepare(stock);
+        } catch (RuntimeException e) {
+            log.warn("봇 파라미터 준비 실패", e);
+        }
+    }
+
+    /**
      * @param stock     파라미터를 적용할 종목. 기준가로 midPrice를 검증한다
      * @param validFrom 오늘 개장 시각
      * @param validTo   오늘 폐장 시각

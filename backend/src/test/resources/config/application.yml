@@ -3,6 +3,9 @@ vstock:
   # 테스트 전용 서명 키 (운영 키 아님)
   jwt:
     secret: test-only-jwt-secret-0123456789abcdef
+  llm:
+    # 테스트가 개발자 환경변수의 키로 실제 LLM을 부르지 않게 한다
+    api-key: ""
   bot:
     # 테스트 중에 장이 자동으로 열려 봇이 주문하지 않도록 끈다. 장 운영 테스트는 tick()을 직접 호출한다
     market-session:
