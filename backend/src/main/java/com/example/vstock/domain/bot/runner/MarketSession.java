@@ -155,6 +155,7 @@ public class MarketSession {
 
         // ② 오늘의 봇 파라미터
         BotProperties.Market market = botProperties.market();
+        botParameterService.prepareTodayParameters(stock);
         Map<Long, DecisionParameter> parameters = botParameterService.applyTodayParameters(
                 stock, today.atTime(market.openTime()), today.atTime(market.closeTime()));
         todayBots = botRepository.findAllById(parameters.keySet()).stream()

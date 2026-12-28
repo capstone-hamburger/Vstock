@@ -9,8 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * 설정값({@code vstock.bot.parameters})을 그대로 제안한다. 실제 LLM 호출은 하지 않는다.
- * LLM 연동 시 이 클래스를 대신할 {@link BotParameterProvider} 구현체를 만든다.
+ * 설정값({@code vstock.bot.parameters})을 그대로 제안한다. LLM을 쓰지 않을 때({@link GeminiBotParameterProvider})의 값이다.
  */
 @Component
 @RequiredArgsConstructor

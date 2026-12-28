@@ -116,6 +116,7 @@ class MarketSessionTest {
 
         assertThat(session.isOpen()).isTrue();
         InOrder order = inOrder(botParameterService, botOrderService, botRunner);
+        order.verify(botParameterService).prepareTodayParameters(stock);
         order.verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN, TODAY_CLOSE);
         order.verify(botOrderService).cancelAllOrders(STOCK_ID);
         order.verify(botRunner).start(eq(stock), anyList());

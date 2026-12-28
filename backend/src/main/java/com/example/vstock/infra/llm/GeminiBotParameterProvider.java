@@ -1,0 +1,225 @@
+package com.example.vstock.infra.llm;
+
+import com.example.vstock.domain.bot.entity.Bot;
+import com.example.vstock.domain.bot.entity.BotParameter;
+import com.example.vstock.domain.bot.entity.BotSide;
+import com.example.vstock.domain.bot.entity.Persona;
+import com.example.vstock.domain.bot.repository.BotParameterRepository;
+import com.example.vstock.domain.bot.repository.BotRepository;
+import com.example.vstock.domain.bot.service.BotParameterProposal;
+import com.example.vstock.domain.bot.service.BotParameterProvider;
+import com.example.vstock.domain.stock.entity.CandleInterval;
+import com.example.vstock.domain.stock.entity.Stock;
+import com.example.vstock.domain.stock.entity.StockCandle;
+import com.example.vstock.domain.stock.repository.StockCandleRepository;
+import com.example.vstock.domain.stock.service.LatestPriceStore;
+import com.example.vstock.global.common.MarketRules;
+import com.example.vstock.global.config.BotProperties;
+import com.example.vstock.global.config.BotProperties.FixedParameter;
+import com.example.vstock.infra.llm.BotParameterPrompt.Stance;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Primary;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * 봇 파라미터를 Gemini에게 물어 정한다. 개장 때 한 번 호출해 모든 봇의 값을 받아 두고({@link #prepare}),
+ * 봇마다 나눠 준다({@link #findProposal}).
+ *
+ * <ul>
+ *   <li>API 키가 없으면 설정값({@link FixedBotParameterProvider})을 그대로 제안한다.</li>
+ *   <li>LLM에게는 지금 가격에서 주문할 확률을 묻고, 기준 가격(P50)은 봇의 확률식을 거꾸로 풀어 계산한다.</li>
+ *   <li>범위를 벗어난 값은 허용 범위로 맞춘다({@link BotLimit}).</li>
+ *   <li>호출에 실패했거나 응답에서 빠진 봇, 결론과 확률이 어긋난 봇은 예외를 던져 이전 값을 쓰게 한다
+ *       ({@link com.example.vstock.domain.bot.service.BotParameterService}). 이전 값도 없으면 설정값을 제안한다.</li>
+ * </ul>
+ */
+@Slf4j
+@Primary
+@Component
+@RequiredArgsConstructor
+public class GeminiBotParameterProvider implements BotParameterProvider {
+
+    private static final int DAILY_CANDLE_COUNT = 5;
+    private static final int DAILY_CANDLE_LOOKBACK_DAYS = 30;
+
+    private final LlmProperties llmProperties;
+    private final GeminiClient geminiClient;
+    private final FixedBotParameterProvider fixedProvider;
+    private final BotProperties botProperties;
+    private final MarketRules marketRules;
+    private final BotRepository botRepository;
+    private final BotParameterRepository botParameterRepository;
+    private final StockCandleRepository stockCandleRepository;
+    private final LatestPriceStore latestPriceStore;
+    private final Clock clock;
+
+    private final JsonMapper mapper = JsonMapper.builder().build();
+
+    private volatile Map<BotKey, BotParameterProposal> proposals = Map.of();
+    private volatile Map<BotKey, BotParameter> previousParameters = Map.of();
+
+    private record BotKey(Persona persona, BotSide side) {
+    }
+
+    @Override
+    public void prepare(Stock stock) {
+        proposals = Map.of();
+        previousParameters = Map.of();
+        if (!llmProperties.isEnabled()) {
+            return;
+        }
+        previousParameters = findPreviousParameters();
+        List<BotLimit> limits = previousAndFixedLimits();
+        long currentPrice = latestPriceStore.findPrice(stock.getStockId()).orElse(stock.getCurrentPrice());
+        String prompt = BotParameterPrompt.build(stock, currentPrice, findDailyCandles(stock), limits);
+        proposals = requestProposals(prompt, limits, currentPrice, stock.getBasePrice());
+    }
+
+    @Override
+    public BotParameterProposal findProposal(Persona persona, BotSide side) {
+        if (!llmProperties.isEnabled()) {
+            return fixedProvider.findProposal(persona, side);
+        }
+        BotKey key = new BotKey(persona, side);
+        BotParameterProposal proposal = proposals.get(key);
+        if (proposal != null) {
+            return proposal;
+        }
+        if (previousParameters.containsKey(key)) {
+            throw new IllegalStateException("LLM이 정한 값이 없습니다.");
+        }
+        log.warn("LLM이 정한 값도 이전 값도 없어 설정값을 씁니다. bot={}_{}", persona, side);
+        return fixedProvider.findProposal(persona, side);
+    }
+
+    // 응답을 읽을 수 없거나 일시적인 오류면 다시 보낸다. 끝내 실패하면 빈 결과
+    private Map<BotKey, BotParameterProposal> requestProposals(String prompt, List<BotLimit> limits,
+                                                               long currentPrice, long basePrice) {
+        for (int attempt = 1; attempt <= llmProperties.maxAttempts(); attempt++) {
+            try {
+                String answer = geminiClient.generateJson(prompt, BotParameterPrompt.responseSchema());
+                return toProposals(answer, limits, currentPrice, basePrice);
+            } catch (LlmCallException e) {
+                log.warn("LLM 봇 파라미터 요청 실패 ({}/{}회): {}", attempt, llmProperties.maxAttempts(), e.getMessage());
+                if (!e.isRetryable() || attempt == llmProperties.maxAttempts() || !waitBeforeRetry()) {
+                    break;
+                }
+            }
+        }
+        return Map.of();
+    }
+
+    // 기다리는 중에 종료 요청(인터럽트)이 오면 false
+    private boolean waitBeforeRetry() {
+        try {
+            Thread.sleep(llmProperties.retryWait());
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private Map<BotKey, BotParameterProposal> toProposals(String answer, List<BotLimit> limits,
+                                                          long currentPrice, long basePrice) {
+        Map<BotKey, JsonNode> answers = new HashMap<>();
+        try {
+            for (JsonNode bot : mapper.readTree(answer).path("bots")) {
+                findKey(bot, limits, answers);
+            }
+        } catch (JacksonException e) {
+            throw new LlmCallException("JSON 형식이 아닙니다.", true, e);
+        }
+        if (answers.isEmpty()) {
+            throw new LlmCallException("응답에 봇 값이 없습니다.", true);
+        }
+
+        Map<BotKey, BotParameterProposal> result = new HashMap<>();
+        for (BotLimit limit : limits) {
+            BotKey key = new BotKey(limit.persona(), limit.side());
+            JsonNode bot = answers.get(key);
+            if (bot == null || !bot.path("orderProbability").isNumber() || !bot.path("priceStep").isNumber()
+                    || !bot.path("ratePerMinute").isNumber()) {
+                log.warn("LLM 응답에 값이 없거나 숫자가 아닙니다. bot={}_{}", limit.persona(), limit.side());
+                continue;
+            }
+            String stance = bot.path("stance").asString("");
+            if (!isConsistent(stance, bot.path("orderProbability").asDouble())) {
+                log.warn("LLM의 결론과 주문 확률이 어긋나 쓰지 않습니다. bot={}_{}, stance={}, 확률={}", limit.persona(), limit.side(),
+                        stance, bot.path("orderProbability").asDouble());
+                continue;
+            }
+            double probability = limit.clampProbability(bot.path("orderProbability").asDouble());
+            long step = limit.clampStep(bot.path("priceStep").asDouble());
+            double rate = limit.clampRate(bot.path("ratePerMinute").asDouble());
+            long midPrice = midPriceOf(limit.side(), probability, step, currentPrice, basePrice);
+            result.put(key, new BotParameterProposal(midPrice, step, rate));
+            log.info("LLM 봇 파라미터 {}_{}: 주문 확률 {}% → P50 {}원, step {}, 분당 {}회 | {}", limit.persona(), limit.side(),
+                    probability, midPrice, step, rate, bot.path("reason").asString(""));
+        }
+        return result;
+    }
+
+    private static boolean isConsistent(String stance, double probability) {
+        return Arrays.stream(Stance.values())
+                .anyMatch(value -> value.name().equals(stance) && value.matches(probability));
+    }
+
+    private static void findKey(JsonNode bot, List<BotLimit> limits, Map<BotKey, JsonNode> answers) {
+        limits.stream()
+                .filter(limit -> limit.persona().name().equals(bot.path("persona").asString(""))
+                        && limit.side().name().equals(bot.path("side").asString("")))
+                .findFirst()
+                .ifPresent(limit -> answers.put(new BotKey(limit.persona(), limit.side()), bot));
+    }
+
+    /**
+     * 현재가에서 주문 확률이 probability가 되는 P50.
+     * 매수 {@code p = 50 + (P50 − C)/step}, 매도 {@code p = 50 + (C − P50)/step}를 P50에 대해 푼 것이다.
+     */
+    private long midPriceOf(BotSide side, double probability, long step, long currentPrice, long basePrice) {
+        long distance = Math.round((probability - 50) * step);
+        long midPrice = side == BotSide.BUYER ? currentPrice + distance : currentPrice - distance;
+        return Math.clamp(midPrice, marketRules.lowerLimit(basePrice), marketRules.upperLimit(basePrice));
+    }
+
+    private Map<BotKey, BotParameter> findPreviousParameters() {
+        Map<BotKey, BotParameter> result = new HashMap<>();
+        for (Bot bot : botRepository.findAll()) {
+            botParameterRepository.findTopByBotOrderByValidFromDesc(bot)
+                    .ifPresent(parameter -> result.put(new BotKey(bot.getPersona(), bot.getSide()), parameter));
+        }
+        return result;
+    }
+
+    private List<BotLimit> previousAndFixedLimits() {
+        return Arrays.stream(Persona.values())
+                .flatMap(persona -> Arrays.stream(BotSide.values()).map(side -> {
+                    FixedParameter fixed = botProperties.parameter(persona, side);
+                    BotParameter previous = previousParameters.get(new BotKey(persona, side));
+                    return previous == null
+                            ? BotLimit.of(persona, side, fixed, fixed.priceStep(), fixed.ratePerMinute())
+                            : BotLimit.of(persona, side, fixed, previous.getPriceStep(), previous.getRatePerMinute());
+                }))
+                .toList();
+    }
+
+    // 오늘 이전의 일봉을 오래된 순으로
+    private List<StockCandle> findDailyCandles(Stock stock) {
+        LocalDateTime today = LocalDate.now(clock).atStartOfDay();
+        return stockCandleRepository.findCandlesBefore(stock.getStockId(), CandleInterval.ONE_DAY,
+                today.minusDays(DAILY_CANDLE_LOOKBACK_DAYS), today, PageRequest.of(0, DAILY_CANDLE_COUNT)).reversed();
+    }
+}

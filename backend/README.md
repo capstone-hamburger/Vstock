@@ -510,7 +510,22 @@ u ~ U(0, 100),  C = 현재가(마지막 체결가)
 
 - 호출 간격은 평균 `60/N`초의 지수분포다. 스레드 1개짜리 스케줄러(`BotRunner`)가 모든 봇을 돌린다.
 - 전체 봇 합산 초당 5건을 넘는 주문은 건너뛴다(`OrderRateLimiter`).
-- 파라미터는 하루 1회 개장 때 받는다. 지금은 설정값(`FixedBotParameterProvider`)이고 LLM 호출은 없다. 검증에 실패하면 그 봇의 최근 값을 오늘 날짜로 다시 저장해 쓰고, 최근 값도 없으면 그 봇은 그날 쉰다.
+- 파라미터는 하루 1회 개장 때 받는다. `GEMINI_API_KEY`가 있으면 Gemini에게 묻고(아래 [LLM 봇 파라미터](#llm-봇-파라미터)), 없으면 설정값(`FixedBotParameterProvider`)을 쓴다. 검증에 실패하면 그 봇의 최근 값을 오늘 날짜로 다시 저장해 쓰고, 최근 값도 없으면 그 봇은 그날 쉰다.
+
+### LLM 봇 파라미터
+
+개장 때 Gemini를 한 번 불러 봇 6개의 값을 정한다(`infra/llm/GeminiBotParameterProvider`). `.env`나 환경변수에 `GEMINI_API_KEY`를 넣으면 켜지고, 없으면 `vstock.bot.parameters`의 고정값을 쓴다. 키 발급은 [Google AI Studio](https://aistudio.google.com/apikey). 무료 등급은 보낸 내용이 Google 서비스 개선에 쓰일 수 있으므로 회원 정보는 보내지 않는다(종목 시세와 봇 값만 보낸다).
+
+| 단계 | 처리 |
+| --- | --- |
+| 질문 | 페르소나 성향, 현재가, 최근 일봉 5개, 봇의 지금 값과 허용 범위. **지금 가격에서 주문할 확률**, `priceStep`, `ratePerMinute`를 묻는다 |
+| P50 계산 | 확률식을 거꾸로 풀어 계산한다. 매수 `P50 = C + (p − 50)·step`, 매도 `P50 = C − (p − 50)·step` |
+| 범위 보정 | 확률 20~80%, step·rate는 설정값의 0.5~2배이면서 이전 값의 0.5~2배, P50은 가격제한폭 안 |
+| 실패 | 일시적인 오류(붐빌 때의 503 등)나 형식 오류면 3초 뒤 다시, 모두 3번까지 부른다. 그래도 실패하거나, 응답에서 빠지거나, 결론(`stance`)과 확률이 어긋난 봇은 이전 값을, 이전 값도 없으면 설정값을 쓴다. LLM 실패로 개장이나 앱 기동이 멈추지 않는다 |
+
+P50을 직접 묻지 않는 이유는, 매도 봇에서 "더 팔겠다"고 답하면서 P50을 올려 실제로는 덜 팔게 되는 일이 반복됐기 때문이다. 확률은 클수록 많이 주문한다는 뜻이 매수·매도에 똑같다.
+
+LLM 호출은 트랜잭션 밖(`prepareTodayParameters`)에서 하고, 그다음 검증·저장한다. 정한 값과 이유는 `LLM 봇 파라미터` 로그로 남는다. 장중에 앱을 다시 켜면 개장 처리와 함께 다시 부른다.
 
 ### 주문과 보유 주식
 
@@ -564,5 +579,5 @@ DB 없이 봇 하나의 의사결정을 가상 시간으로 시뮬레이션한�
   --tests "com.example.vstock.domain.bot.service.*" --tests "com.example.vstock.domain.bot.runner.*" \
   --tests "com.example.vstock.global.log.*" --tests "com.example.vstock.global.common.*" \
   --tests "com.example.vstock.global.config.*" --tests "com.example.vstock.infra.marketlog.*" \
-  --tests "*OrderCommandServiceBotTest" --tests "*FixedBotParameterProviderTest"
+  --tests "*OrderCommandServiceBotTest" --tests "com.example.vstock.infra.llm.*"
 ```
