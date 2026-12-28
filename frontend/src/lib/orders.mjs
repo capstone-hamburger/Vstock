@@ -41,6 +41,35 @@ export function stepTick(value, direction, tick = TICK_SIZE) {
   return Math.max(tick, next);
 }
 
+/** 가격제한폭 비율(%). 서버 설정 vstock.bot.market.price-limit-rate(0.30)와 같다. */
+export const PRICE_LIMIT_PERCENT = 30;
+
+/**
+ * 그날 상·하한가. 서버(MarketRules)와 같이 상한가는 기준가 × 1.3을 호가로 내리고, 하한가는 기준가 × 0.7을 호가로 올린다.
+ * 소수 오차가 없도록 정수로 계산한다. 기준가가 없으면 null.
+ */
+export function priceLimits(basePrice, tick = TICK_SIZE, percent = PRICE_LIMIT_PERCENT) {
+  const base = Number(basePrice);
+  if (!Number.isSafeInteger(base) || base <= 0) return null;
+  const unit = 100 * tick;
+  return {
+    lower: Math.ceil(base * (100 - percent) / unit) * tick,
+    upper: Math.floor(base * (100 + percent) / unit) * tick,
+  };
+}
+
+/**
+ * 주문 가격을 호가로 내린 뒤 상·하한가 안으로 맞춘다. 무엇 때문에 바뀌었는지(reason)도 돌려준다.
+ * reason: 'tick' | 'upper' | 'lower' | null(그대로)
+ */
+export function adjustOrderPrice(value, limits = null, tick = TICK_SIZE) {
+  const snapped = snapToTick(value, tick);
+  if (snapped == null) return {price: null, reason: null};
+  if (limits && snapped > limits.upper) return {price: limits.upper, reason: 'upper'};
+  if (limits && snapped < limits.lower) return {price: limits.lower, reason: 'lower'};
+  return {price: snapped, reason: snapped === Number(value) ? null : 'tick'};
+}
+
 /** 서버 검증(@Positive, 금액 long 범위)과 같은 조건. 잔고·보유 수량은 서버가 409로 판단한다. */
 export function validOrder({quantity, price}) {
   const q = Number(quantity), p = Number(price);
