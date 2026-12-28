@@ -6,6 +6,11 @@ vstock:
   llm:
     # 테스트가 개발자 환경변수의 키로 실제 LLM을 부르지 않게 한다
     api-key: ""
+  event:
+    # 테스트는 고정 샘플 LLM으로 사건을 만든다. 스케줄러는 직접 호출한다
+    llm-provider: fake
+    scheduler:
+      auto-run: false
   bot:
     # 테스트 중에 장이 자동으로 열려 봇이 주문하지 않도록 끈다. 장 운영 테스트는 tick()을 직접 호출한다
     market-session:
