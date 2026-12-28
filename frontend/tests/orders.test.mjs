@@ -33,3 +33,26 @@ test('같은 주문 ID는 최신 응답으로 교체하고 최신순으로 정�
   const list = upsertOrder([{id: 1, status: 'PENDING'}, {id: 2, status: 'PENDING'}], {id: 1, status: 'CANCELED'});
   assert.deepEqual(list.map(o => [o.id, o.status]), [[2, 'PENDING'], [1, 'CANCELED']]);
 });
+
+test('주문 가격은 입력한 금액 이하의 가장 가까운 호가로 맞춘다', async () => {
+  const {snapToTick, TICK_SIZE} = await import('../src/lib/orders.mjs');
+  assert.equal(TICK_SIZE, 10);
+  assert.equal(snapToTick(10025), 10020);
+  assert.equal(snapToTick('10029'), 10020);
+  assert.equal(snapToTick(10020), 10020);
+  assert.equal(snapToTick(10020.9), 10020);
+  assert.equal(snapToTick(7), 10);
+  assert.equal(snapToTick(0), null);
+  assert.equal(snapToTick(''), null);
+  assert.equal(snapToTick('abc'), null);
+});
+
+test('+/− 버튼은 한 호가씩 움직이고 호가 사이 값은 가까운 호가로 간다', async () => {
+  const {stepTick} = await import('../src/lib/orders.mjs');
+  assert.equal(stepTick(10020, 1), 10030);
+  assert.equal(stepTick(10020, -1), 10010);
+  assert.equal(stepTick(10025, 1), 10030);
+  assert.equal(stepTick(10025, -1), 10020);
+  assert.equal(stepTick(10, -1), 10);
+  assert.equal(stepTick('', 1), 10);
+});
