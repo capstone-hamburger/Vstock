@@ -206,3 +206,4 @@ body:has(.auth-page){padding-bottom:0}.auth-page{min-height:100dvh;background:li
   .trade-list{padding:10px 12px;font-size:12px}
 }
 .equity-range{margin-top:0;padding-bottom:18px}
+.price-adjusted{display:block;margin-top:7px;font-size:11px;color:#3182f6}
