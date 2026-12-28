@@ -385,6 +385,48 @@ com.example.vstock
 - 티켓이 일회용이라 브라우저 자동 재연결은 `401`로 실패한다. 끊기면 연결을 닫고 새 티켓을 받아 다시 연결한 뒤, 놓친 변경은 주문 목록 API로 다시 받는다.
 - `topics`로는 `orders:` 토픽을 구독할 수 없다. 티켓은 서버 메모리에만 있어 서버가 여러 대가 되면 공유 저장소가 필요하다.
 
+## 사건·뉴스 API
+
+뉴스는 시장 사건(`events`)을 사용자에게 보여 주는 형태다. 사건은 가격을 직접 바꾸지 않고 봇의 반응값(`event_reaction_params`)만 바꾸며, 가격은 봇 주문이 체결되면서 움직인다. 뉴스 제목·본문은 사건을 만들 때 LLM이 함께 써서 저장한다.
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| GET | `/events?from=&to=&sector=&page=&size=` | 공개된 사건 타임라인, 최근 공개 순. `from`·`to`는 ISO-8601 날짜·시각(한국 시간), `sector`는 `FINANCE`·`IT`·`MEDICAL`, `size`는 기본 20·최대 100 |
+| GET | `/events/{eventId}` | 사건 상세(뉴스 본문 포함). 공개 전(`SCHEDULED`)이거나 없으면 `404` |
+
+```json
+// GET /events
+{"events": [{"eventId": 1, "category": "POLICY", "title": "정부, 디지털 산업 육성에 5조 원 투입 발표",
+             "affectedSector": "IT", "intensity": 3, "publishedAt": "2027-01-01T09:00:00"}],
+ "page": 0, "size": 20, "totalCount": 1, "hasNext": false}
+
+// GET /events/1
+{"eventId": 1, "dependencyType": "INDEPENDENT", "category": "POLICY", "title": "...", "body": "...",
+ "affectedSector": "IT", "intensity": 3, "durationDays": 7, "publishedAt": "2027-01-01T09:00:00", "status": "PUBLISHED"}
+```
+
+- `affectedSector`가 `null`이면 시장 전체 사건이다. 목록에는 진행 중(`PUBLISHED`)과 끝난(`EXPIRED`) 사건이 모두 나오고, `SCHEDULED`(아직 일어나지 않은 미래 사건)는 어디에도 나오지 않는다.
+- 상태는 `SCHEDULED` → `PUBLISHED`(예정 시각) → `EXPIRED`(예정 시각 + 지속 일수가 지남) 순서로만 바뀐다.
+
+### 사건 생성
+
+| 작업 | 주기 | 처리 |
+| --- | --- | --- |
+| 연간 일정 (`AnnualEventScheduler`) | 매년 1월 1일 08:30, 기동 직후 1회 | 1년치 사건을 `SCHEDULED`로 저장. 비종속(INDEPENDENT)이 절반 이상이어야 한다. 그해 반영한 일정이 있으면 만들지 않는다 |
+| 반응값 (`DailyReactionScheduler`) | 매일 08:55 (개장 직전) | 그날 장 시작에 진행 중인 사건마다 페르소나별 민감도(0~2)·반응 지연(0~240분)을 쌓는다. 그날 값이 있으면 만들지 않는다 |
+| 상태 전이 (`DailyReactionScheduler`) | 매분 | 예정 시각이 된 사건 공개, 끝난 사건 종료 |
+
+- 사건은 그날 장 시작 시각(09:00)에 공개되도록 맞춘다. 봇이 하루치 값을 개장 때 정하기 때문이다.
+- LLM 호출은 트랜잭션 밖에서 하고, 검증(`EventLlmResponseValidator`)을 통과한 값만 저장한다. 형식 오류면 한 번 더 부르고, 그래도 실패하면 저장하지 않아 직전 값이 유지된다. 범위를 벗어난 값은 경계값으로, 직전 값 대비 민감도 0.3·지연 60분을 넘는 변화는 그만큼으로 보정한다. 시도마다 `llm_call_logs`에 응답과 검증 결과를 남긴다.
+- 봇은 `EventReactionProvider.findActiveReactions(persona, date)`로 그날 사건과 반응값을 읽는다(봇 러너 연결은 다음 작업). 반응값이 아직 없으면 민감도 1.0, 지연 0분이다.
+
+| 설정 | 환경변수 | 기본값 | 설명 |
+| --- | --- | --- | --- |
+| `vstock.event.llm-provider` | `EVENT_LLM_PROVIDER` | `none` | `fake`면 고정 샘플(`FakeEventLlmClient`)로 사건을 만든다. `none`이면 만들지 않는다. 실제 Gemini 구현체는 아직 없다 |
+| `vstock.event.scheduler.auto-run` | `EVENT_SCHEDULER_AUTO_RUN` | `false` | `true`면 위 작업을 스스로 실행한다 |
+
+로컬에서 확인하려면 `EVENT_LLM_PROVIDER=fake EVENT_SCHEDULER_AUTO_RUN=true`로 띄운다. 기동 직후 연간 일정이 생기고, 첫 사건은 다음 장 시작에 공개된다.
+
 ## 체결 엔진 연동
 
 엔진은 별도 저장소 [stock-matching-engine](https://github.com/capstone-hamburger/stock-matching-engine)의 C++ 서버다. 계약은 그 저장소의 `docs/backend-json-api.md`(develop `ad4a54f` 기준)를 따른다. 연결 코드는 `infra/engine`, 정산은 `domain/order/service`에 있다.
