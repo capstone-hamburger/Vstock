@@ -20,6 +20,27 @@ export function orderStatus(order) {
 /** 서버가 cancelable=false로 내려 준 주문(엔진 처리 중 등)은 취소할 수 없다. 값이 없는 주문·취소 응답은 미체결이면 허용한다. */
 export const canCancel = order => isOpen(order) && order.cancelable !== false;
 
+/** 호가 단위(원). 서버 설정 vstock.bot.market.tick-size와 같다. 가격대와 관계없이 한 단위다. */
+export const TICK_SIZE = 10;
+
+/**
+ * 입력한 금액 이하에서 가장 가까운 호가로 맞춘다(토스증권처럼 내림). 가장 낮은 호가보다 작으면 가장 낮은 호가.
+ * 숫자가 아니거나 0 이하면 null.
+ */
+export function snapToTick(value, tick = TICK_SIZE) {
+  const price = Number(value);
+  if (!Number.isFinite(price) || price <= 0) return null;
+  return Math.max(tick, Math.floor(price / tick) * tick);
+}
+
+/** + / − 버튼: 지금 값에서 한 호가 위·아래. 호가에 맞지 않는 값이면 그 사이의 가까운 호가로 간다. */
+export function stepTick(value, direction, tick = TICK_SIZE) {
+  const price = Number(value);
+  if (!Number.isFinite(price) || price <= 0) return tick;
+  const next = direction > 0 ? Math.floor(price / tick) * tick + tick : Math.ceil(price / tick) * tick - tick;
+  return Math.max(tick, next);
+}
+
 /** 서버 검증(@Positive, 금액 long 범위)과 같은 조건. 잔고·보유 수량은 서버가 409로 판단한다. */
 export function validOrder({quantity, price}) {
   const q = Number(quantity), p = Number(price);
