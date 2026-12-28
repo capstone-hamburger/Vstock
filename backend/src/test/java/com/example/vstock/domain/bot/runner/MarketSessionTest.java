@@ -252,6 +252,33 @@ class MarketSessionTest {
     }
 
     @Test
+    void 종가가_가격제한폭_밖이면_다음_날_기준가는_범위_끝으로_맞추고_종가는_그대로_알린다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        // 기준가 10,000원의 상한가는 13,000원. 규칙을 벗어난 20,000원 체결이 마지막이었다
+        latestPriceStore.update(STOCK_ID, 20_000, Instant.now());
+
+        clock.set(TODAY_CLOSE);
+        session.tick();
+
+        assertThat(stock.getBasePrice()).isEqualTo(13_000L);
+        verify(events).publishEvent(new com.example.vstock.domain.bot.event.MarketClosedEvent(
+                TODAY_CLOSE.toLocalDate(), STOCK_ID, 20_000L));
+    }
+
+    @Test
+    void 종가가_하한가_밑이면_다음_날_기준가는_하한가다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        latestPriceStore.update(STOCK_ID, 3_000, Instant.now());
+
+        clock.set(TODAY_CLOSE);
+        session.tick();
+
+        assertThat(stock.getBasePrice()).isEqualTo(7_000L);
+    }
+
+    @Test
     void 폐장_때_엔진이_끊겨_있으면_취소는_다음_개장으로_미룬다() {
         clock.set(TODAY_OPEN);
         session.tick();

@@ -15,6 +15,7 @@ import com.example.vstock.domain.stock.repository.StockRepository;
 import com.example.vstock.domain.user.entity.User;
 import com.example.vstock.domain.user.repository.UserRepository;
 import com.example.vstock.domain.userstock.repository.UserStockRepository;
+import com.example.vstock.global.common.MarketRules;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -39,6 +40,7 @@ public class OrderCommandService {
     private final StockRepository stockRepository;
     private final UserStockRepository userStockRepository;
     private final BotHoldingService botHoldingService;
+    private final MarketRules marketRules;
 
     // 회원 잠금 대기 중 확정된 주문도 예약 계산에 포함한다.
     /**
@@ -100,6 +102,7 @@ public class OrderCommandService {
     private Order createOrder(User user, CreateOrderRequest request, boolean engineManaged) {
         Stock stock = stockRepository.findById(request.getStockId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "종목을 찾을 수 없습니다."));
+        validatePrice(stock, request.getPrice());
         Order order;
         try {
             order = Order.ofUser(user, stock, request.getType(), request.getQuantity(), request.getPrice());
@@ -125,6 +128,25 @@ public class OrderCommandService {
             order.updateEngineSyncToQueued();
         }
         return orderRepository.save(order);
+    }
+
+    /**
+     * 회원 주문 가격은 호가 단위의 배수이고 그날 가격제한폭(기준가 ±30%) 안이어야 한다. 봇 주문과 같은 규칙이다.
+     * 범위 밖 주문이 호가창에 걸리면 그 주문 가격으로 범위 밖 체결이 생기고, 봇이 따라가지 못해 시장이 멈춘다.
+     */
+    private void validatePrice(Stock stock, Long price) {
+        if (price == null || price <= 0) {
+            return; // 형식 오류는 Order가 거절한다
+        }
+        if (!marketRules.isOnTick(price)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "주문 가격은 호가 단위(" + marketRules.tickSize() + "원)의 배수여야 합니다.");
+        }
+        long basePrice = stock.getBasePrice();
+        if (!marketRules.isWithinPriceLimit(price, basePrice)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "주문 가격은 가격제한폭("
+                    + marketRules.lowerLimit(basePrice) + "~" + marketRules.upperLimit(basePrice) + "원) 안이어야 합니다.");
+        }
     }
 
     /** DB 전용 주문만 즉시 취소하고 엔진 주문은 취소 응답까지 예약을 유지한다. */

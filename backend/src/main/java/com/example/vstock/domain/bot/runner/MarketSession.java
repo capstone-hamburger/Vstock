@@ -211,21 +211,29 @@ public class MarketSession {
             log.warn("폐장: 엔진이 연결되지 않아 봇 미체결 주문을 취소하지 못했습니다. 다음 개장 때 정리합니다.");
         }
 
-        // ③ 종가 → 다음 날 기준가
+        // ③ 종가 → 다음 날 기준가. 종가가 그날 가격제한폭 밖이면(규칙을 벗어난 체결) 범위 끝으로 맞춰 다음 날로 번지지 않게 한다
         Optional<Long> lastTradePrice = latestPriceStore.findPrice(stockId);
-        long closePrice = transactionTemplate.execute(status -> {
+        long[] closeAndNextBase = transactionTemplate.execute(status -> {
             Stock managed = stockRepository.findById(stockId)
                     .orElseThrow(() -> new IllegalStateException("종목이 없습니다. stockId=" + stockId));
             long price = lastTradePrice.orElse(managed.getCurrentPrice());
-            managed.updateBasePrice(price);
-            return price;
+            long basePrice = managed.getBasePrice();
+            long nextBase = Math.clamp(price, marketRules.lowerLimit(basePrice), marketRules.upperLimit(basePrice));
+            if (nextBase != price) {
+                log.warn("폐장: 종가 {}원이 가격제한폭({}~{}원) 밖이라 다음 날 기준가를 {}원으로 맞춥니다. stockId={}", price,
+                        marketRules.lowerLimit(basePrice), marketRules.upperLimit(basePrice), nextBase, stockId);
+            }
+            managed.updateBasePrice(nextBase);
+            return new long[] {price, nextBase};
         });
+        long closePrice = closeAndNextBase[0];
+        long nextBasePrice = closeAndNextBase[1];
         // ④ 일별 요약
         marketLogRecorder.endDay(LocalDateTime.now(clock), closePrice);
         open = false;
         waitingForEngine = false;
         todayBots = List.of();
-        log.info("폐장: stockId={} 종가={} → 다음 날 기준가", stockId, closePrice);
+        log.info("폐장: stockId={} 종가={} → 다음 날 기준가 {}", stockId, closePrice, nextBasePrice);
         // ⑤ 폐장 후속 작업(회원 일별 자산 기록 등). 장 상태를 모두 정리한 뒤에 알린다
         events.publishEvent(new MarketClosedEvent(LocalDateTime.now(clock).toLocalDate(), stockId, closePrice));
     }

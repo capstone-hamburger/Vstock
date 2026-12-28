@@ -53,8 +53,8 @@ public abstract class EngineIntegrationSupport {
 
     protected void createStockIfAbsent() {
         transactions.executeWithoutResult(status -> em.createNativeQuery("""
-                insert ignore into stocks (stock_id, name, sector, current_price, created_at, updated_at)
-                values (:id, :name, 'IT', 10000, now(), now())
+                insert ignore into stocks (stock_id, name, sector, current_price, base_price, created_at, updated_at)
+                values (:id, :name, 'IT', 10000, 10000, now(), now())
                 """).setParameter("id", stockId()).setParameter("name", "엔진연동-" + stockId()).executeUpdate());
     }
 
