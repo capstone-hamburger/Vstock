@@ -21,12 +21,24 @@ spring:
     properties:
       hibernate:
         format_sql: true
+        # 기본값은 컬럼을 타입 크기순으로 정렬해 복합키 순서까지 바꾼다. 봉 조회는 PK가
+        # (candle_interval, stock_id, start_time) 순서여야 범위 스캔이 되므로 속성 이름순(legacy)을 쓴다.
+        column_ordering_strategy: legacy
 
 vstock:
   # 로그인 액세스 토큰(JWT, HS256). 서명 키는 환경변수 JWT_SECRET(32바이트 이상)으로 주입한다. 없으면 기동하지 않는다.
   jwt:
     secret: ${JWT_SECRET}
     access-token-validity: 1h
+  llm:
+    # 봇 파라미터를 정하는 LLM(Gemini). 키가 없으면 LLM을 부르지 않고 vstock.bot.parameters를 쓴다.
+    api-key: ${GEMINI_API_KEY:}
+    model: gemini-3.5-flash-lite
+    timeout: 20s
+    temperature: 0.4
+    # 무료 등급은 붐빌 때 503이 자주 나온다
+    max-attempts: 3
+    retry-wait: 3s
   engine:
     # 체결 엔진(stock-matching-engine) 연동. false면 주문은 DB에만 PENDING으로 저장된다.
     enabled: ${VSTOCK_ENGINE_ENABLED:false}
@@ -59,7 +71,7 @@ vstock:
       AGGRESSIVE: 60
       CONSERVATIVE: 20
       MOMENTUM: 40
-    # 페르소나 × 방향별 고정 파라미터 (LLM 연동 전까지 매일 사용)
+    # 페르소나 × 방향별 고정 파라미터. LLM을 쓰지 않을 때의 값이자, LLM이 바꿀 수 있는 범위(step·rate는 0.5~2배)의 기준
     # mid-price: 주문 확률 50% 가격(P50), price-step: 확률 1%p당 가격, rate-per-minute: 분당 평균 참여 횟수
     parameters:
       AGGRESSIVE:
