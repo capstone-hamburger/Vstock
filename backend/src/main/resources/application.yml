@@ -39,6 +39,15 @@ vstock:
     # 무료 등급은 붐빌 때 503이 자주 나온다
     max-attempts: 3
     retry-wait: 3s
+  event:
+    # 사건(뉴스)을 만드는 LLM. fake면 고정 샘플(FakeEventLlmClient)을 쓰고, none이면 사건을 만들지 않는다
+    llm-provider: ${EVENT_LLM_PROVIDER:none}
+    scheduler:
+      # true면 연간 일정(기동 직후 + 매년 1월 1일)과 매일 반응값·상태 전이를 스스로 실행한다
+      auto-run: ${EVENT_SCHEDULER_AUTO_RUN:false}
+      annual-cron: "0 30 8 1 1 *"
+      # 개장(09:00) 직전. 봇이 개장 때 그날 반응값을 읽을 수 있게 한다
+      daily-cron: "0 55 8 * * *"
   engine:
     # 체결 엔진(stock-matching-engine) 연동. false면 주문은 DB에만 PENDING으로 저장된다.
     enabled: ${VSTOCK_ENGINE_ENABLED:false}

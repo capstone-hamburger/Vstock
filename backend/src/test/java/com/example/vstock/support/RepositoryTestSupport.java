@@ -20,6 +20,7 @@ public abstract class RepositoryTestSupport {
 
     // FK 참조 순서대로 삭제
     private static final String[] TABLES = {
+            "event_reaction_params", "events", "llm_call_logs",
             "trades", "stock_candles", "orders", "user_stocks", "bot_holdings", "bot_parameters", "bots", "stocks", "users"
     };
 
