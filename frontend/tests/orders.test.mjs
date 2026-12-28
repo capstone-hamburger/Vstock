@@ -56,3 +56,24 @@ test('+/− 버튼은 한 호가씩 움직이고 호가 사이 값은 가까운 
   assert.equal(stepTick(10, -1), 10);
   assert.equal(stepTick('', 1), 10);
 });
+
+test('상·하한가는 서버처럼 기준가 ±30%를 호가 안쪽으로 맞춘다', async () => {
+  const {priceLimits} = await import('../src/lib/orders.mjs');
+  assert.deepEqual(priceLimits(10000), {lower: 7000, upper: 13000});
+  assert.deepEqual(priceLimits(10260), {lower: 7190, upper: 13330});
+  assert.deepEqual(priceLimits(9995), {lower: 7000, upper: 12990});
+  assert.equal(priceLimits(null), null);
+  assert.equal(priceLimits(0), null);
+});
+
+test('주문 가격은 호가로 내린 뒤 상·하한가 안으로 맞추고 이유를 알려 준다', async () => {
+  const {adjustOrderPrice} = await import('../src/lib/orders.mjs');
+  const limits = {lower: 7000, upper: 13000};
+  assert.deepEqual(adjustOrderPrice(20000, limits), {price: 13000, reason: 'upper'});
+  assert.deepEqual(adjustOrderPrice(13005, limits), {price: 13000, reason: 'tick'});
+  assert.deepEqual(adjustOrderPrice(5000, limits), {price: 7000, reason: 'lower'});
+  assert.deepEqual(adjustOrderPrice(10025, limits), {price: 10020, reason: 'tick'});
+  assert.deepEqual(adjustOrderPrice(10020, limits), {price: 10020, reason: null});
+  assert.deepEqual(adjustOrderPrice(20000, null), {price: 20000, reason: null});
+  assert.deepEqual(adjustOrderPrice('', limits), {price: null, reason: null});
+});

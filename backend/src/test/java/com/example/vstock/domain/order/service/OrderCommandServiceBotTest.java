@@ -38,7 +38,9 @@ class OrderCommandServiceBotTest {
     private final BotHoldingService botHoldingService = mock(BotHoldingService.class);
     private final OrderCommandService service = new OrderCommandService(orderRepository,
             mock(OrderSubmissionRepository.class), mock(UserRepository.class), mock(StockRepository.class),
-            mock(UserStockRepository.class), botHoldingService);
+            mock(UserStockRepository.class), botHoldingService,
+            new com.example.vstock.global.common.MarketRules(java.time.LocalTime.of(9, 0), java.time.LocalTime.of(17, 0), 10,
+                    new java.math.BigDecimal("0.30")));
 
     private final Stock stock = new Stock("테스트종목", Sector.IT, 10_000L);
     private final Bot seller = new Bot("MOMENTUM_SELLER", Persona.MOMENTUM, BotSide.SELLER);
