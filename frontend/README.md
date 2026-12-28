@@ -70,7 +70,7 @@ src/
 | 로그아웃 | 서버 호출 없음 | 이 회원의 토큰만 지운다. 다른 탭이 다른 계정으로 로그인했으면 그 토큰은 남긴다 |
 | 종목 | `GET /stocks/{stockId}` → `{stockId, name, sector, currentPrice}` | 종목 식별자는 숫자 `stockId` |
 | 차트 | `GET /stocks/{stockId}/candles?interval=&limit=` | 간격 `1m, 10m, 1h, 1d, 1M`. 화면은 120개 요청(서버 기본 300, 최대 1000) |
-| 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 결과 확인이 필요하면 같은 요청 본문과 `Idempotency-Key`로 재전송. 201 + 주문. 잔고·보유 부족 409 |
+| 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 결과 확인이 필요하면 같은 요청 본문과 `Idempotency-Key`로 재전송. 201 + 주문. 잔고·보유 부족 409. 주문 가격은 입력을 마치면 입력한 금액 이하의 가장 가까운 호가(10원 단위, `TICK_SIZE`)로 맞추고, +/− 버튼은 한 호가씩 움직인다 |
 | 주문 취소 | `DELETE /orders/{orderId}` | 200 + 주문. `CANCELED`만 취소 완료, `PENDING`은 취소 요청 접수 후 확인 중, `COMPLETE`는 이미 체결 완료. 409·503은 서버 메시지 또는 기본 오류 문구 표시 |
 | 내 주문 목록 | `GET /users/me/orders?status=&cursor=&size=` → `{orders, nextCursor}` | 미체결 탭은 `status=PENDING&size=100`, 전체 탭은 `size=20`에 커서 '더보기'. `X-Expected-User-Id`를 함께 보낸다 |
 | 주문별 체결 | `GET /users/me/orders/{orderId}/trades` → `{orderId, trades}` | 주문 행을 펼치면 시각·가격·수량을 보여 준다 |
