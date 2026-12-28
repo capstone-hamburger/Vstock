@@ -56,7 +56,7 @@ jobs:
           sleep 10
           docker exec mysql mysqladmin ping -h 127.0.0.1 -uroot -p"$DB_PASSWORD" --silent
 
-      # Linux 환경에서 develop/main에서도 실패하는 기존 테스트 3개를 CI에서만 임시 제외한다.
+      # Linux 환경에서 develop/main에서도 실패하는 기존 테스트 2개를 CI에서만 임시 제외한다.
       # 팀이 테스트를 고치면 이 블록을 지운다.
       - name: Write known-failure exclusions
         run: |
@@ -66,7 +66,6 @@ jobs:
                   filter {
                       excludeTestsMatching 'com.example.vstock.domain.order.controller.OrderControllerTest.주문_응답_유실_뒤_같은_키로_재시도하면_취소_전_응답을_그대로_반환한다'
                       excludeTestsMatching 'com.example.vstock.domain.order.service.OrderEngineIntegrationTest.봇_주문은_체결_수량만_반영하고_회원만_잔고와_보유주식을_정산한다'
-                      excludeTestsMatching 'com.example.vstock.domain.stock.repository.StockCandleRepositoryTest.PK는_간격_종목_시작시각_순서라서_조회가_PK_범위_스캔이_된다'
                   }
               }
           }

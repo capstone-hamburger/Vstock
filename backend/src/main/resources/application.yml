@@ -21,6 +21,9 @@ spring:
     properties:
       hibernate:
         format_sql: true
+        # 기본값은 컬럼을 타입 크기순으로 정렬해 복합키 순서까지 바꾼다. 봉 조회는 PK가
+        # (candle_interval, stock_id, start_time) 순서여야 범위 스캔이 되므로 속성 이름순(legacy)을 쓴다.
+        column_ordering_strategy: legacy
 
 vstock:
   # 로그인 액세스 토큰(JWT, HS256). 서명 키는 환경변수 JWT_SECRET(32바이트 이상)으로 주입한다. 없으면 기동하지 않는다.
