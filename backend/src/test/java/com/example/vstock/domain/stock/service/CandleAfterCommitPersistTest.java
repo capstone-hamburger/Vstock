@@ -30,8 +30,8 @@ class CandleAfterCommitPersistTest {
 
     @BeforeEach
     void createStock() {
-        jdbc.update("insert ignore into stocks (stock_id, name, sector, current_price, created_at, updated_at) "
-                + "values (?, '봉저장테스트', 'IT', 10000, now(), now())", STOCK_ID);
+        jdbc.update("insert ignore into stocks (stock_id, name, sector, current_price, base_price, created_at, updated_at) "
+                + "values (?, '봉저장테스트', 'IT', 10000, 10000, now(), now())", STOCK_ID);
     }
 
     @AfterEach

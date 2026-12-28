@@ -406,6 +406,26 @@ class OrderControllerTest {
     }
 
     @Test
+    void 가격제한폭_밖이나_호가_단위가_아닌_가격은_400이고_주문이_남지_않는다() throws Exception {
+        // 기준가 10,000원 → 7,000~13,000원
+        mockMvc.perform(createRequest("\"type\":\"BUY\",\"quantity\":1,\"price\":20000"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(createRequest("\"type\":\"BUY\",\"quantity\":1,\"price\":13010"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(createRequest("\"type\":\"SELL\",\"quantity\":1,\"price\":6990"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(createRequest("\"type\":\"BUY\",\"quantity\":1,\"price\":10025"))
+                .andExpect(status().isBadRequest());
+        assertThat(orderRepository.findAll()).noneMatch(o -> o.getUser() != null
+                && o.getUser().getUserId().equals(user.getUserId()));
+
+        mockMvc.perform(createRequest("\"type\":\"BUY\",\"quantity\":1,\"price\":13000"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(createRequest("\"type\":\"SELL\",\"quantity\":1,\"price\":7000"))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
     void 매수_예약은_다른_종목의_미체결_주문까지_합산한다() throws Exception {
         createOrder(OrderType.BUY, 7);
         Stock other = new Stock("다른종목", Sector.FINANCE, 10_000L);
