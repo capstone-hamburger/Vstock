@@ -233,7 +233,7 @@ function Market({session, onSessionLost, onLogout}) {
         orders={localOrders} history={history} onOrder={order => setModal({type: 'order', order})} onCancel={order => setModal({type: 'cancel', order})}
         onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady} account={account}
         news={chartNews} newsLoaders={newsLoaders}/>}
-      {page === 'portfolio' && <Portfolio stocks={stocks} account={account} accountError={accountState.error} equity={equity} orders={localOrders} history={history} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
+      {page === 'portfolio' && <Portfolio stocks={stocks} account={account} accountError={accountState.error} equity={equity} onSelect={select}/>}
       {page === 'competitions' && <Competitions loaders={competitionLoaders}/>}
       {page === 'news' && <News loaders={newsLoaders} onExchange={() => navigate('exchange')}/>}
     </>;

@@ -1,6 +1,5 @@
 import React from 'react';
 import {Emblem, Empty, Icon} from '../components/common.jsx';
-import Orders from '../components/Orders.jsx';
 import {fmt, money, pct, direction, kst} from '../lib/format.mjs';
 import {equityGeometry, withToday} from '../lib/equity.mjs';
 
@@ -88,10 +87,10 @@ function Holdings({account, stocks, onSelect}) {
 }
 
 /**
- * 내 자산: 계좌 요약 · 자산 추이 · 자산 구성 · 보유 종목 · 주문 내역.
+ * 내 자산: 계좌 요약 · 자산 추이 · 자산 구성 · 보유 종목. 주문 내역은 거래소 화면에서만 보여 준다.
  * account는 실시간 현재가로 다시 평가한 계좌(liveAccount), null이면 아직 받는 중이다.
  */
-export default function Portfolio({stocks, account, accountError, equity, orders, history, onSelect, onCancel, disabled}) {
+export default function Portfolio({stocks, account, accountError, equity, onSelect}) {
   const loading = !account;
   const value = amount => loading ? '—' : money(amount);
   return <>
@@ -107,6 +106,5 @@ export default function Portfolio({stocks, account, accountError, equity, orders
       <div className="panel-heading"><h2 className="panel-title">보유 종목</h2><button className="text-button" onClick={() => stocks[0] && onSelect(stocks[0].id)}>종목 더 보기 →</button></div>
       {account ? <Holdings account={account} stocks={stocks} onSelect={onSelect}/> : <Empty title={accountError ? '보유 종목을 불러오지 못했어요.' : '보유 종목을 불러오고 있어요.'}/>}
     </section>
-    <Orders {...{orders, history, stocks, onSelect, onCancel, disabled}}/>
   </>;
 }
