@@ -206,6 +206,7 @@ com.example.vstock
 ├── domain          # 도메인별 entity / repository / service / controller / dto
 │   ├── user
 │   ├── bot
+│   ├── market      # 장 시간 연장 설정
 │   ├── stock
 │   ├── order
 │   └── userstock
@@ -534,6 +535,21 @@ OPEN=$(date -v+1M +%H:%M); CLOSE=$(date -v+31M +%H:%M); echo "개장 $OPEN / 폐
 | 폐장 | 봇 중지 → 봇 미체결 주문 취소 → 종가(마지막 체결가, 없으면 `stocks.current_price`)를 `stocks.base_price`(다음 날 기준가)로 저장. 종가가 그날 가격제한폭 밖이면 상·하한가로 맞춰 저장한다(종가와 폐장 이벤트 값은 그대로) → 일별 요약 CSV |
 
 미체결 주문 정리는 **봇 주문만** 대상이다. 회원 주문은 건드리지 않는다. `vstock.bot.market-session.auto-run=false`면 자동 운영을 끈다(테스트 설정).
+
+#### 멈춘 가격 자동 복구 (`MarketPriceRecovery`)
+
+현재가는 체결이 있어야 움직이므로, 봇이 거래할 수 없는 가격에 묶이면 봇끼리는 빠져나올 수 없다. 장중에 5분간 체결이 없고 매수·매도 한쪽의 예상 주문이 5분에 1건도 안 되는 가격이면, 현재가를 봇들의 P50 평균으로 되돌리고 봇 주문을 정리한 뒤 봇을 다시 시작한다(`WARN` 로그).
+
+- 되돌린 가격이 그날 가격제한폭 밖일 때만 기준가도 같은 값으로 바꾼다.
+- 회원 주문은 취소하지 않는다. 되돌린 가격보다 비싸게 걸린 회원 매수 주문은 봇의 매도와 그 가격에 체결될 수 있다.
+- 체결이 아니므로 봉과 거래량에는 남지 않는다.
+
+#### 장 시간 연장 `GET·PUT /market-hours`
+
+`PUT /market-hours` `{"extended": true}`로 장 시간을 04:00~23:59로 늘리고, `false`로 정규장(`vstock.bot.market`)으로 되돌린다. 응답은 `{extended, openTime, closeTime}`이다. 조회는 누구나, 변경은 로그인한 회원이면 누구나 할 수 있다(관리자 권한이 아직 없다).
+
+- 재시작 없이 1초 안에 반영된다. 정규장 시간 밖에서 켜면 바로 개장하고, 끄면 바로 폐장한다(기준가·일별 자산도 그때 저장된다).
+- `market_hours_settings`에 저장해 재시작해도 유지된다. 설정을 읽지 못하면 정규장으로 운영한다.
 
 ### 의사결정 (`BotDecisionMaker`)
 

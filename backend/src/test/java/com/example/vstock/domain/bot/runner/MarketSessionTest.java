@@ -19,10 +19,13 @@ import com.example.vstock.domain.bot.entity.Persona;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.bot.service.BotOrderService;
 import com.example.vstock.domain.bot.service.BotParameterService;
+import com.example.vstock.domain.market.repository.MarketHoursSettingRepository;
+import com.example.vstock.domain.market.service.MarketHoursService;
 import com.example.vstock.domain.stock.entity.Sector;
 import com.example.vstock.domain.stock.entity.Stock;
 import com.example.vstock.domain.stock.repository.StockRepository;
 import com.example.vstock.domain.stock.service.LatestPriceStore;
+import com.example.vstock.domain.stock.service.StockMessagePublisher;
 import com.example.vstock.global.common.MarketTime;
 import com.example.vstock.global.config.BotProperties;
 import com.example.vstock.infra.engine.EngineGateway;
@@ -67,9 +70,13 @@ class MarketSessionTest {
             mock(org.springframework.context.ApplicationEventPublisher.class);
     private final AtomicBoolean running = new AtomicBoolean();
 
-    private final MarketSession session = new MarketSession(clock, properties.market().toRules(), properties,
+    private final MarketHoursService marketHoursService = new MarketHoursService(
+            mock(MarketHoursSettingRepository.class), properties.market().toRules());
+
+    private final MarketSession session = new MarketSession(clock, properties.market().toRules(), marketHoursService, properties,
             stockRepository, botRepository, botParameterService, botOrderService, botRunner, gateway,
-            latestPriceStore, recorder, transactionManager, events);
+            latestPriceStore, new MarketPriceRecovery(properties.market().toRules(), latestPriceStore,
+                    mock(StockMessagePublisher.class)), recorder, transactionManager, events);
 
     private final Stock stock = new Stock("테스트종목", Sector.IT, 10_000L, 10_000L);
     private final Bot buyer = bot(1L, Persona.AGGRESSIVE, BotSide.BUYER);
@@ -327,6 +334,129 @@ class MarketSessionTest {
                 Persona.CONSERVATIVE, Map.of(BotSide.SELLER, new DecisionParameter(10_100, 40, 1))));
         order.verify(recorder).onTick(TODAY_OPEN.plusMinutes(1));
         order.verify(recorder).endDay(TODAY_CLOSE, 9_990L);
+    }
+
+    @Test
+    void 정규장이_끝난_뒤_연장을_켜면_바로_다시_개장하고_끄면_폐장한다() {
+        clock.set(TODAY_CLOSE.plusHours(3));
+        session.tick();
+        assertThat(session.isOpen()).isFalse();
+
+        marketHoursService.updateMarketHours(true);
+        session.tick();
+
+        assertThat(session.isOpen()).isTrue();
+        verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN.withHour(4), TODAY_CLOSE.withHour(23).withMinute(59));
+        assertThat(running.get()).isTrue();
+
+        marketHoursService.updateMarketHours(false);
+        session.tick();
+
+        assertThat(session.isOpen()).isFalse();
+        assertThat(running.get()).isFalse();
+    }
+
+    @Test
+    void 장중에_연장을_켜고_꺼도_장이_끊기지_않는다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        marketHoursService.updateMarketHours(true);
+        session.tick();
+        marketHoursService.updateMarketHours(false);
+        session.tick();
+
+        verify(botRunner, times(1)).start(any(), anyList());
+        verify(botRunner, never()).stop();
+    }
+
+    @Test
+    void 연장_운영은_23시_59분에_폐장하고_다음_날_4시에_개장한다() {
+        marketHoursService.updateMarketHours(true);
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        clock.set(TODAY_CLOSE.withHour(23).withMinute(59));
+        session.tick();
+        assertThat(session.isOpen()).isFalse();
+        verify(events).publishEvent(new com.example.vstock.domain.bot.event.MarketClosedEvent(
+                TODAY_CLOSE.toLocalDate(), STOCK_ID, 10_000L));
+
+        clock.set(TODAY_OPEN.plusDays(1).withHour(3).withMinute(59));
+        session.tick();
+        assertThat(session.isOpen()).isFalse();
+
+        clock.set(TODAY_OPEN.plusDays(1).withHour(4));
+        session.tick();
+        assertThat(session.isOpen()).isTrue();
+    }
+
+    @Test
+    void 봇이_거래할_수_없는_가격에_5분간_묶이면_가격을_되돌리고_봇을_다시_시작한다() {
+        stock.updateBasePrice(13_000);
+        latestPriceStore.update(STOCK_ID, 20_000, TODAY_OPEN.minusDays(1).atZone(MarketTime.ZONE).toInstant());
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        clock.set(TODAY_OPEN.plusMinutes(5).minusSeconds(1));
+        session.tick();
+        assertThat(latestPriceStore.findPrice(STOCK_ID)).contains(20_000L);
+
+        clock.set(TODAY_OPEN.plusMinutes(5));
+        session.tick();
+
+        // 두 봇의 P50(10,000원, 10,100원) 평균. 가격제한폭 안이라 기준가는 그대로다
+        assertThat(latestPriceStore.findPrice(STOCK_ID)).contains(10_050L);
+        assertThat(stock.getBasePrice()).isEqualTo(13_000L);
+        InOrder order = inOrder(botRunner, botOrderService);
+        order.verify(botRunner).stop();
+        order.verify(botOrderService).cancelAllOrders(STOCK_ID);
+        order.verify(botRunner).start(eq(stock), anyList());
+        assertThat(running.get()).isTrue();
+
+        clock.set(TODAY_OPEN.plusMinutes(20));
+        session.tick();
+        verify(botRunner, times(1)).stop();
+    }
+
+    @Test
+    void 되돌릴_가격이_가격제한폭_밖이면_기준가도_함께_바꾼다() {
+        stock.updateBasePrice(20_000);
+        latestPriceStore.update(STOCK_ID, 20_000, TODAY_OPEN.minusDays(1).atZone(MarketTime.ZONE).toInstant());
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        clock.set(TODAY_OPEN.plusMinutes(5));
+        session.tick();
+
+        assertThat(latestPriceStore.findPrice(STOCK_ID)).contains(10_050L);
+        assertThat(stock.getBasePrice()).isEqualTo(10_050L);
+    }
+
+    @Test
+    void 거래할_수_있는_가격이면_체결이_뜸해도_되돌리지_않는다() {
+        latestPriceStore.update(STOCK_ID, 10_100, TODAY_OPEN.atZone(MarketTime.ZONE).toInstant());
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        clock.set(TODAY_OPEN.plusHours(1));
+        session.tick();
+
+        assertThat(latestPriceStore.findPrice(STOCK_ID)).contains(10_100L);
+        verify(botRunner, never()).stop();
+    }
+
+    @Test
+    void 엔진이_끊겨_있으면_가격을_되돌리지_않는다() {
+        latestPriceStore.update(STOCK_ID, 20_000, TODAY_OPEN.minusDays(1).atZone(MarketTime.ZONE).toInstant());
+        when(gateway.isReady(STOCK_ID)).thenReturn(false);
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        clock.set(TODAY_OPEN.plusHours(1));
+        session.tick();
+
+        assertThat(latestPriceStore.findPrice(STOCK_ID)).contains(20_000L);
     }
 
     @Test
