@@ -67,7 +67,7 @@ class MarketHoursControllerTest {
         update(token, "{\"extended\": true}")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.extended").value(true))
-                .andExpect(jsonPath("$.openTime").value("04:00"))
+                .andExpect(jsonPath("$.openTime").value("00:00"))
                 .andExpect(jsonPath("$.closeTime").value("23:59"));
         em.flush();
         em.clear();

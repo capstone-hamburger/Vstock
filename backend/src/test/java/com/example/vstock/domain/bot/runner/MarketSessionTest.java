@@ -346,7 +346,7 @@ class MarketSessionTest {
         session.tick();
 
         assertThat(session.isOpen()).isTrue();
-        verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN.withHour(4), TODAY_CLOSE.withHour(23).withMinute(59));
+        verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN.withHour(0), TODAY_CLOSE.withHour(23).withMinute(59));
         assertThat(running.get()).isTrue();
 
         marketHoursService.updateMarketHours(false);
@@ -371,7 +371,7 @@ class MarketSessionTest {
     }
 
     @Test
-    void 연장_운영은_23시_59분에_폐장하고_다음_날_4시에_개장한다() {
+    void 연장_운영은_23시_59분에_폐장하고_자정에_다시_개장한다() {
         marketHoursService.updateMarketHours(true);
         clock.set(TODAY_OPEN);
         session.tick();
@@ -382,13 +382,15 @@ class MarketSessionTest {
         verify(events).publishEvent(new com.example.vstock.domain.bot.event.MarketClosedEvent(
                 TODAY_CLOSE.toLocalDate(), STOCK_ID, 10_000L));
 
-        clock.set(TODAY_OPEN.plusDays(1).withHour(3).withMinute(59));
+        clock.set(TODAY_CLOSE.withHour(23).withMinute(59).withSecond(59));
         session.tick();
         assertThat(session.isOpen()).isFalse();
 
-        clock.set(TODAY_OPEN.plusDays(1).withHour(4));
+        clock.set(TODAY_OPEN.plusDays(1).withHour(0).withMinute(0).withSecond(0));
         session.tick();
         assertThat(session.isOpen()).isTrue();
+        verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN.plusDays(1).withHour(0).withMinute(0),
+                TODAY_CLOSE.plusDays(1).withHour(23).withMinute(59));
     }
 
     @Test
