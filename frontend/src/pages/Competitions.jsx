@@ -2,11 +2,10 @@ import React, {useEffect, useState} from 'react';
 import {Empty, Icon} from '../components/common.jsx';
 import {fmt, money, pct, direction} from '../lib/format.mjs';
 
-const cohortLabel = cohort => cohort === 'late' ? '중도 참가' : '전체기간';
 const rowSign = row => row?.baseAsset != null ? row.equity - row.baseAsset : row?.returnPct;
 
-/** 서버 대회 목록과 선택한 대회·구분의 순위표. loaders = {fetchCompetitions, fetchLeaderboard(id, cohort)}. */
-function useLiveCompetitions(loaders, selected, cohort) {
+/** 서버 대회 목록과 선택한 대회의 순위표. loaders = {fetchCompetitions, fetchLeaderboard(id)}. */
+function useLiveCompetitions(loaders, selected) {
   const [list, setList] = useState({competitions: null, error: ''});
   const [board, setBoard] = useState({key: '', data: null, loading: false, error: ''});
   useEffect(() => {
@@ -21,14 +20,14 @@ function useLiveCompetitions(loaders, selected, cohort) {
   useEffect(() => {
     if (!loaders || !id) return;
     let active = true;
-    const key = `${id}:${cohort}`;
+    const key = id;
     setBoard(previous => ({...previous, key, loading: true, error: ''}));
-    loaders.fetchLeaderboard(id, cohort)
+    loaders.fetchLeaderboard(id)
       .then(data => { if (active) setBoard({key, data, loading: false, error: ''}); })
       .catch(failure => { if (active) setBoard({key, data: null, loading: false, error: failure.message}); });
     return () => { active = false; };
-  }, [loaders, id, cohort]);
-  return {...list, board: board.key === `${id}:${cohort}` ? board : {data: null, loading: true, error: ''}};
+  }, [loaders, id]);
+  return {...list, board: board.key === id ? board : {data: null, loading: true, error: ''}};
 }
 
 /**
@@ -38,8 +37,7 @@ function useLiveCompetitions(loaders, selected, cohort) {
 export default function Competitions({competitions: presentation = null, loaders = null}) {
   const live = Boolean(loaders) && !presentation;
   const [selected, setSelected] = useState(presentation?.find(c => c.status === 'active')?.id || presentation?.[0]?.id);
-  const [cohort, setCohort] = useState('official');
-  const server = useLiveCompetitions(live ? loaders : null, selected, cohort);
+  const server = useLiveCompetitions(live ? loaders : null, selected);
   const competitions = live ? server.competitions : presentation;
 
   const hero = <section className="competition-hero"><div><span className="eyebrow">VSTOCK INVESTMENT LEAGUE</span><h2>나만의 투자 전략으로,<br/>이번 대회의 순위를 바꿔 보세요.</h2><p>같은 시장, 서로 다른 판단. 실제 거래 성과가 순위로 이어져요.</p>{!live && <span className="competition-live"><i/> 발표용 가상 순위</span>}</div><div className="trophy-art"><Icon name="competitions" size={104}/><span>YOUR<br/><b>LEAGUE</b></span></div></section>;
@@ -52,13 +50,13 @@ export default function Competitions({competitions: presentation = null, loaders
 
   const base = competitions.find(c => c.id === selected) || competitions[0];
   const competition = live ? {...base, ...server.board.data?.competition} : base;
-  const rows = live ? server.board.data?.rows ?? [] : base.leaderboard.filter(row => row.cohort === cohort);
+  const rows = live ? server.board.data?.rows ?? [] : base.leaderboard;
   const me = live ? server.board.data?.me ?? null : rows.find(row => row.isUser) || base.leaderboard.find(row => row.isUser);
   const loading = live && server.board.loading && !server.board.data;
   const error = live ? server.board.error : '';
   return <>{hero}
     <div className="competition-stats">
-      <div><span>내 순위{me && ` · ${cohortLabel(me.cohort)}`}</span><strong>{me?.rank || '—'}<small>{me ? '위' : '집계 대기'}</small></strong></div>
+      <div><span>내 순위</span><strong>{me?.rank || '—'}<small>{me ? '위' : '집계 대기'}</small></strong></div>
       <div><span>내 기간 수익률</span><strong className={me ? direction(me.returnPct, rowSign(me)) : ''}>{me ? pct(me.returnPct, rowSign(me)) : '—'}</strong></div>
       <div><span>참가자</span><strong>{competition.participantCount ?? base.leaderboard?.length ?? 0}<small>명</small></strong></div>
       <div><span>참가 상태</span><strong className="small-value">자동 참가</strong></div>
@@ -66,7 +64,6 @@ export default function Competitions({competitions: presentation = null, loaders
     <section className="panel leaderboard-panel">
       <div className="panel-heading">
         <div className="period-tabs competition-periods">{competitions.map(c => <button key={c.id} className={base.id === c.id ? 'active' : ''} aria-pressed={base.id === c.id} onClick={() => setSelected(c.id)}>{c.months === 12 ? '1년' : `${c.months}개월`}</button>)}</div>
-        <div className="segmented">{['official', 'late'].map(value => <button key={value} className={cohort === value ? 'active' : ''} aria-pressed={cohort === value} onClick={() => setCohort(value)}>{cohortLabel(value)}</button>)}</div>
       </div>
       <div className="leaderboard-head"><h2>{competition.label} 리더보드</h2><span>{competition.startDate} ~ {competition.endDate} · {live ? competition.status === 'ended' ? '종료' : '진행 중' : '발표용 가상 데이터'}</span></div>
       {error ? <Empty title="순위를 불러오지 못했어요.">{error}</Empty>
@@ -79,9 +76,9 @@ export default function Competitions({competitions: presentation = null, loaders
           <td className={direction(row.returnPct, rowSign(row))}><b>{pct(row.returnPct, rowSign(row))}</b></td>
           <td className="muted">{fmt(row.days)}거래일</td>
         </tr>)}
-      </tbody></table></div> : <Empty title={`아직 ${cohortLabel(cohort)} 참가자가 없어요.`}>{cohort === 'official' && live ? '대회 시작 전에 가입한 회원이 전체기간 순위에 올라요. 이번 기간에 가입했다면 중도 참가 순위를 확인해 보세요.' : null}</Empty>}
+      </tbody></table></div> : <Empty title="아직 참가자가 없어요."/>}
       <div className="leaderboard-note"><Icon name="clock" size={15}/>{live
-        ? '모든 회원이 자동 참가해요. 수익률은 대회 시작 직전 거래일의 폐장 자산(없으면 투자 원금) 대비이고, 진행 중인 대회는 실시간 현재가로 계산해요.'
+        ? '모든 회원이 자동 참가해 한 순위로 겨뤄요. 수익률은 대회 시작 직전 거래일의 폐장 자산 대비(도중에 가입했다면 투자 원금 대비)이고, 진행 중인 대회는 실시간 현재가로 계산해요.'
         : '발표용 가상 순위예요.'}</div>
     </section>
   </>;

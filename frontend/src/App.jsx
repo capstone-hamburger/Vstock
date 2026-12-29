@@ -102,8 +102,8 @@ function Market({session, onSessionLost, onLogout}) {
   const chartNews = useChartNews(api.fetchNews, stocks?.find(s => s.id === stockId)?.sectorCode, chart.candles[0]?.time);
   const competitionLoaders = useMemo(() => ({
     fetchCompetitions: () => api.fetchCompetitions(),
-    fetchLeaderboard: async (id, cohort) => {
-      try { return await api.fetchLeaderboard(id, {cohort}, session); }
+    fetchLeaderboard: async id => {
+      try { return await api.fetchLeaderboard(id, {}, session); }
       catch (failure) { if (isSessionLost(failure)) sessionLost(failure); throw failure; }
     },
   }), [session, sessionLost]);
