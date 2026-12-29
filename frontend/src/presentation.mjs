@@ -11,27 +11,26 @@ const trend = [0, 15, 5, 32, 56, 43, 37, 70, 88, 75, 108, 99, 124];
 
 export function createPresentationCompetitions() {
   const participants = [
-    ['가치투자자', 14.82, 'official'],
-    ['파란고래', 11.64, 'official'],
-    ['발표 계정', 8.36, 'official'],
-    ['시장산책', 5.21, 'official'],
-    ['분할매수', -1.72, 'official'],
-    ['주식새싹', 4.28, 'late'],
-    ['소소한투자', 2.15, 'late'],
-    ['배당연습', -0.87, 'late'],
+    ['가치투자자', 14.82, false],
+    ['파란고래', 11.64, false],
+    ['발표 계정', 8.36, false],
+    ['시장산책', 5.21, false],
+    ['분할매수', -1.72, false],
+    ['주식새싹', 4.28, true],
+    ['소소한투자', 2.15, true],
+    ['배당연습', -0.87, true],
   ];
   const starts = ['2026-11-02', '2026-09-01', '2026-06-01', '2026-01-02'];
   const ends = ['2026-11-30', '2026-11-30', '2026-11-30', '2026-12-31'];
   const tradingDays = [10, 51, 112, 207];
   return [1, 3, 6, 12].map((months, index) => {
-    const rows = participants.map(([name, performance, cohort], position) => {
+    const rows = participants.map(([name, performance, joinedLate], position) => {
       const returnPct = Number((performance * (1 + index * 0.32)).toFixed(2));
       return {
-        entry: position + 1, rank: cohort === 'official' ? position + 1 : position - 4,
-        name, cohort, returnPct, equity: Math.round(10000000 * (1 + returnPct / 100)),
-        days: cohort === 'official' ? tradingDays[index] : 5 - (position - 5), isUser: position === 2,
+        entry: position + 1, name, returnPct, equity: Math.round(10000000 * (1 + returnPct / 100)),
+        days: joinedLate ? 5 - (position - 5) : tradingDays[index], isUser: name === '발표 계정',
       };
-    });
+    }).sort((a, b) => b.returnPct - a.returnPct).map((row, position) => ({...row, rank: position + 1}));
     return {
       id: `presentation-${months}`, months, label: months === 12 ? '1년 투자대회' : `${months}개월 투자대회`,
       edition: 1, status: 'active', joined: true, startDate: starts[index], endDate: ends[index],

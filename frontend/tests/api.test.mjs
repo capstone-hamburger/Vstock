@@ -361,12 +361,12 @@ test('미세 손실(-80원 / 1,000만 원)은 실시간 계산과 서버 0 응�
   assert.ok(Object.is(base.returnRate, 0));
   assert.equal(pct(base.returnRate, base.profit), '+0.00%');
 
-  const lossRow = toLeaderboardRow({rank: 2, name: '손실', cohort: 'OFFICIAL', totalAsset: 9_999_920, baseAsset: 10_000_000, returnRate: 0, tradingDays: 1, me: false});
+  const lossRow = toLeaderboardRow({rank: 2, name: '손실', totalAsset: 9_999_920, baseAsset: 10_000_000, returnRate: 0, tradingDays: 1, me: false});
   assert.ok(Object.is(lossRow.returnPct, -0));
   assert.equal(pct(lossRow.returnPct), '-0.00%');
   assert.equal(direction(lossRow.returnPct), 'down');
 
-  const flatRow = toLeaderboardRow({rank: 1, name: '본전', cohort: 'OFFICIAL', totalAsset: 10_000_000, baseAsset: 10_000_000, returnRate: 0, tradingDays: 1, me: false});
+  const flatRow = toLeaderboardRow({rank: 1, name: '본전', totalAsset: 10_000_000, baseAsset: 10_000_000, returnRate: 0, tradingDays: 1, me: false});
   assert.ok(Object.is(flatRow.returnPct, 0));
   assert.equal(pct(flatRow.returnPct), '+0.00%');
   assert.equal(direction(flatRow.returnPct), 'up');
@@ -502,22 +502,24 @@ test('대회 목록과 순위표를 화면 형태로 바꾸고 로그인했으�
     startDate: '2026-12-01', endDate: '2026-12-31', participantCount: 3};
   const {fetcher, calls} = fakeServer({
     'GET /competitions': () => ({body: {competitions: [competition]}}),
-    'GET /competitions/MONTHLY-2026-12-01/leaderboard': () => ({body: {competition, cohort: 'LATE', cohortCount: 1,
-      entries: [{rank: 1, name: '나', cohort: 'LATE', totalAsset: 1010000, baseAsset: 1000000, returnRate: 1.0, tradingDays: 2, me: true}],
-      me: {rank: 1, name: '나', cohort: 'LATE', totalAsset: 1010000, baseAsset: 1000000, returnRate: 1.0, tradingDays: 2, me: true}}}),
+    'GET /competitions/MONTHLY-2026-12-01/leaderboard': () => ({body: {competition,
+      entries: [{rank: 1, name: '나', totalAsset: 1010000, baseAsset: 1000000, returnRate: 1.0, tradingDays: 2, me: true},
+        {rank: 2, name: '먼저 온 사람', totalAsset: 990000, baseAsset: 1000000, returnRate: -1.0, tradingDays: 20, me: false}],
+      me: {rank: 1, name: '나', totalAsset: 1010000, baseAsset: 1000000, returnRate: 1.0, tradingDays: 2, me: true}}}),
   });
   const vstock = signedInApi(fetcher);
   assert.deepEqual(await vstock.fetchCompetitions(), [{id: 'MONTHLY-2026-12-01', months: 1, label: '1개월 투자대회', status: 'active',
     startDate: '2026-12-01', endDate: '2026-12-31', participantCount: 3}]);
   assert.equal(calls[0].headers.Authorization, undefined);
-  const board = await vstock.fetchLeaderboard('MONTHLY-2026-12-01', {cohort: 'late'}, account);
-  assert.ok(calls[1].path.includes('cohort=LATE'));
+  const board = await vstock.fetchLeaderboard('MONTHLY-2026-12-01', {}, account);
+  assert.ok(!calls[1].path.includes('cohort'));
   assert.equal(calls[1].headers.Authorization, 'Bearer jwt-1');
-  assert.deepEqual(board.rows.map(r => [r.rank, r.cohort, r.returnPct, r.equity, r.days, r.isUser]), [[1, 'late', 1, 1010000, 2, true]]);
-  assert.equal(board.me.cohort, 'late');
+  assert.deepEqual(board.rows.map(r => [r.rank, r.name, r.returnPct, r.equity, r.days, r.isUser]),
+    [[1, '나', 1, 1010000, 2, true], [2, '먼저 온 사람', -1, 990000, 20, false]]);
+  assert.equal(board.me.rank, 1);
+  assert.equal('cohort' in board.rows[0], false);
   await vstock.fetchLeaderboard('MONTHLY-2026-12-01', {}, null);
   assert.equal(calls[2].headers.Authorization, undefined);
-  assert.ok(calls[2].path.includes('cohort=OFFICIAL'));
 });
 
 test('장 시간 연장은 로그인한 회원의 토큰으로 바꾼다', async () => {

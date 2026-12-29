@@ -107,8 +107,8 @@ export function toCompetition(response) {
 export function toLeaderboardRow(response) {
   const equity = safeInt(response.totalAsset), baseAsset = safeInt(response.baseAsset);
   return {
-    entry: `${response.cohort}-${response.rank}-${response.name}`, rank: safeInt(response.rank), name: response.name ?? '',
-    cohort: response.cohort === 'LATE' ? 'late' : 'official', returnPct: signedRate(response.returnRate, equity - baseAsset),
+    entry: `${response.rank}-${response.name}`, rank: safeInt(response.rank), name: response.name ?? '',
+    returnPct: signedRate(response.returnRate, equity - baseAsset),
     equity, baseAsset, days: safeInt(response.tradingDays),
     isUser: response.me === true,
   };
@@ -329,18 +329,18 @@ export function createVstockApi(client) {
   }
 
   /**
-   * GET /competitions/{id}/leaderboard. cohort는 'official' | 'late'.
-   * session을 넘기면 토큰을 실어 본인 줄(me)을 함께 받는다. 다른 구분에 있어도 me는 온다.
+   * GET /competitions/{id}/leaderboard. 모든 참가자를 한 순위로 받는다(대회 도중 가입자도 나누지 않음).
+   * session을 넘기면 토큰을 실어 본인 줄(me)을 함께 받는다. 상위 size명 밖이어도 me는 온다.
    */
-  async function fetchLeaderboard(competitionId, {cohort = 'official', size = 50} = {}, session = null) {
-    const query = new URLSearchParams({cohort: cohort === 'late' ? 'LATE' : 'OFFICIAL', size: String(size)});
+  async function fetchLeaderboard(competitionId, {size = 50} = {}, session = null) {
+    const query = new URLSearchParams({size: String(size)});
     try {
       const data = await request(`/competitions/${encodeURIComponent(competitionId)}/leaderboard?${query}`, session ? {session} : {});
       if (!data || !Array.isArray(data.entries) || data.competition?.competitionId !== competitionId) {
         throw new ApiError('대회 순위 응답을 읽지 못했어요.');
       }
       return {
-        competition: toCompetition(data.competition), cohortCount: safeInt(data.cohortCount),
+        competition: toCompetition(data.competition),
         rows: data.entries.map(toLeaderboardRow), me: data.me ? toLeaderboardRow(data.me) : null,
       };
     } catch (error) {
