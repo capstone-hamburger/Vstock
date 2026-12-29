@@ -1,4 +1,5 @@
 import React, {useEffect, useRef} from 'react';
+import {createPortal} from 'react-dom';
 
 const paths = {
   exchange: <path d="m3 15 5-5 4 3 7-9M14 4h5v5"/>,
@@ -35,6 +36,7 @@ export function PendingFeature({title, apis = [], children}) {
   </div>;
 }
 
+/** 여는 동안 .app-shell을 inert로 막으므로, 창까지 막히지 않게 body 바로 아래에 그린다. */
 export function Modal({title, children, onClose, busy}) {
   const ref = useRef(null), close = useRef(onClose);
   close.current = onClose;
@@ -54,10 +56,10 @@ export function Modal({title, children, onClose, busy}) {
     document.addEventListener('keydown', key);
     return () => { document.body.style.overflow = ''; if (shell) shell.inert = false; document.removeEventListener('keydown', key); if (previous?.isConnected) previous.focus(); };
   }, []);
-  return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return createPortal(<div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section ref={ref} className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-busy={busy}>
       <div className="modal-heading"><h2 id="modal-title">{title}</h2><button className="icon-button" onClick={onClose} disabled={busy} aria-label="닫기"><Icon name="close"/></button></div>
       {children}
     </section>
-  </div>;
+  </div>, document.body);
 }
