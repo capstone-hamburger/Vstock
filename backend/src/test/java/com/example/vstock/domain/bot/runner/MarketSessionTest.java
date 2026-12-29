@@ -18,6 +18,7 @@ import com.example.vstock.domain.bot.entity.BotSide;
 import com.example.vstock.domain.bot.entity.Persona;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.bot.service.BotOrderService;
+import com.example.vstock.domain.order.service.UserOrderExpiryService;
 import com.example.vstock.domain.bot.service.BotParameterService;
 import com.example.vstock.domain.market.repository.MarketHoursSettingRepository;
 import com.example.vstock.domain.market.service.MarketHoursService;
@@ -61,6 +62,7 @@ class MarketSessionTest {
     private final BotRepository botRepository = mock(BotRepository.class);
     private final BotParameterService botParameterService = mock(BotParameterService.class);
     private final BotOrderService botOrderService = mock(BotOrderService.class);
+    private final UserOrderExpiryService userOrderExpiryService = mock(UserOrderExpiryService.class);
     private final BotRunner botRunner = mock(BotRunner.class);
     private final EngineGateway gateway = mock(EngineGateway.class);
     private final LatestPriceStore latestPriceStore = new LatestPriceStore();
@@ -74,7 +76,7 @@ class MarketSessionTest {
             mock(MarketHoursSettingRepository.class), properties.market().toRules());
 
     private final MarketSession session = new MarketSession(clock, properties.market().toRules(), marketHoursService, properties,
-            stockRepository, botRepository, botParameterService, botOrderService, botRunner, gateway,
+            stockRepository, botRepository, botParameterService, botOrderService, userOrderExpiryService, botRunner, gateway,
             latestPriceStore, new MarketPriceRecovery(properties.market().toRules(), latestPriceStore,
                     mock(StockMessagePublisher.class)), recorder, transactionManager, events);
 
@@ -122,10 +124,12 @@ class MarketSessionTest {
         session.tick();
 
         assertThat(session.isOpen()).isTrue();
-        InOrder order = inOrder(botParameterService, botOrderService, botRunner);
+        InOrder order = inOrder(botParameterService, botOrderService, userOrderExpiryService, botRunner);
         order.verify(botParameterService).prepareTodayParameters(stock);
         order.verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN, TODAY_CLOSE);
         order.verify(botOrderService).cancelAllOrders(STOCK_ID);
+        // 폐장 취소를 못 했을 때를 대비해 오늘 가격제한폭 밖의 회원 주문을 봇 시작 전에 정리한다
+        order.verify(userOrderExpiryService).cancelOrdersOutsidePriceLimit(STOCK_ID, 10_000L);
         order.verify(botRunner).start(eq(stock), anyList());
     }
 
@@ -226,7 +230,7 @@ class MarketSessionTest {
     }
 
     @Test
-    void 폐장하면_봇을_중지하고_봇_주문을_취소한_뒤_종가를_기준가로_저장한다() {
+    void 폐장하면_봇을_중지하고_봇과_회원의_미체결_주문을_취소한_뒤_종가를_기준가로_저장한다() {
         clock.set(TODAY_OPEN);
         session.tick();
         latestPriceStore.update(STOCK_ID, 9_480, Instant.now());
@@ -235,9 +239,10 @@ class MarketSessionTest {
         session.tick();
 
         assertThat(session.isOpen()).isFalse();
-        InOrder order = inOrder(botRunner, botOrderService, transactionManager);
+        InOrder order = inOrder(botRunner, botOrderService, userOrderExpiryService, transactionManager);
         order.verify(botRunner).stop();
         order.verify(botOrderService).cancelAllOrders(STOCK_ID);
+        order.verify(userOrderExpiryService).cancelAllOrders(STOCK_ID);
         order.verify(transactionManager).commit(any());
         assertThat(stock.getBasePrice()).isEqualTo(9_480L);
         verify(events).publishEvent(new com.example.vstock.domain.bot.event.MarketClosedEvent(
@@ -296,6 +301,7 @@ class MarketSessionTest {
 
         assertThat(session.isOpen()).isFalse();
         verify(botOrderService, times(1)).cancelAllOrders(STOCK_ID);
+        verify(userOrderExpiryService, never()).cancelAllOrders(any());
         assertThat(stock.getBasePrice()).isEqualTo(10_000L);
     }
 
