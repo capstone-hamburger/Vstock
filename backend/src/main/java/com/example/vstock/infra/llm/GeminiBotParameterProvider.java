@@ -8,6 +8,13 @@ import com.example.vstock.domain.bot.repository.BotParameterRepository;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.bot.service.BotParameterProposal;
 import com.example.vstock.domain.bot.service.BotParameterProvider;
+import com.example.vstock.domain.event.service.ActiveEventReaction;
+import com.example.vstock.domain.event.service.EventReactionProvider;
+import com.example.vstock.infra.llm.BotParameterPrompt.EventLine;
+import java.math.BigDecimal;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import org.springframework.beans.factory.ObjectProvider;
 import com.example.vstock.domain.stock.entity.CandleInterval;
 import com.example.vstock.domain.stock.entity.Stock;
 import com.example.vstock.domain.stock.entity.StockCandle;
@@ -64,6 +71,7 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
     private final StockCandleRepository stockCandleRepository;
     private final LatestPriceStore latestPriceStore;
     private final Clock clock;
+    private final ObjectProvider<EventReactionProvider> eventReactionProvider;
 
     private final JsonMapper mapper = JsonMapper.builder().build();
 
@@ -83,7 +91,8 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
         previousParameters = findPreviousParameters();
         List<BotLimit> limits = previousAndFixedLimits();
         long currentPrice = latestPriceStore.findPrice(stock.getStockId()).orElse(stock.getCurrentPrice());
-        String prompt = BotParameterPrompt.build(stock, currentPrice, findDailyCandles(stock), limits);
+        String prompt = BotParameterPrompt.build(stock, currentPrice, findDailyCandles(stock), limits,
+                findTodayEvents(stock));
         proposals = requestProposals(prompt, limits, currentPrice, stock.getBasePrice());
     }
 
@@ -214,6 +223,38 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
                             : BotLimit.of(persona, side, fixed, previous.getPriceStep(), previous.getRatePerMinute());
                 }))
                 .toList();
+    }
+
+    /**
+     * 오늘 진행 중인 사건 중 이 종목 섹터나 시장 전체에 해당하는 것과, 페르소나별 반응 강도.
+     * 사건은 가격을 직접 바꾸지 않고 여기서 봇 값에만 반영된다. 조회에 실패해도 봇 값은 정한다(사건 없이).
+     */
+    private List<EventLine> findTodayEvents(Stock stock) {
+        EventReactionProvider provider = eventReactionProvider.getIfAvailable();
+        if (provider == null) {
+            return List.of();
+        }
+        try {
+            LocalDate today = LocalDate.now(clock);
+            Map<Long, ActiveEventReaction> events = new LinkedHashMap<>();
+            Map<Long, Map<Persona, BigDecimal>> sensitivities = new HashMap<>();
+            for (Persona persona : Persona.values()) {
+                for (ActiveEventReaction reaction : provider.findActiveReactions(persona, today)) {
+                    if (reaction.affectedSector() != null && reaction.affectedSector() != stock.getSector()) {
+                        continue;
+                    }
+                    events.putIfAbsent(reaction.eventId(), reaction);
+                    sensitivities.computeIfAbsent(reaction.eventId(), id -> new EnumMap<>(Persona.class))
+                            .put(persona, reaction.sensitivity());
+                }
+            }
+            return events.values().stream().map(e -> new EventLine(e.category().name(), e.title(),
+                    e.affectedSector() == null ? null : e.affectedSector().name(), e.intensity(),
+                    sensitivities.get(e.eventId()))).toList();
+        } catch (RuntimeException e) {
+            log.warn("오늘의 사건을 읽지 못해 사건 없이 봇 값을 정합니다: {}", e.getMessage());
+            return List.of();
+        }
     }
 
     // 오늘 이전의 일봉을 오래된 순으로
