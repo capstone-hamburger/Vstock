@@ -2,8 +2,6 @@ import React, {useEffect, useState} from 'react';
 import {Modal} from './common.jsx';
 import {serverDateTime} from '../lib/format.mjs';
 
-export const intensityLabel = value => ['', '작음', '보통', '보통', '큼', '매우 큼'][value] || '보통';
-
 /** 뉴스 상세 창. 목록의 뉴스로 먼저 그리고, loaders.fetchNewsDetail(id)로 본문을 받아 채운다. 시장 뉴스·거래소 차트 공통. */
 export default function NewsDialog({news, loaders, onClose}) {
   const [detail, setDetail] = useState({data: null, error: ''});

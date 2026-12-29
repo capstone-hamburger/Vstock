@@ -50,7 +50,7 @@ export default function Exchange({stocks, stockId, onSelect, chart, period, setP
         <div className="instrument-heading">
           <div className="instrument-name"><Emblem stock={stock}/><div>
             <div className="instrument-title"><h2>{stock.name}</h2><button className={`favorite-button ${favorites.includes(stock.id) ? 'active' : ''}`} onClick={favorite} aria-label={favorites.includes(stock.id) ? '관심종목 해제' : '관심종목 추가'} aria-pressed={favorites.includes(stock.id)}><Icon name="star" size={16}/></button></div>
-            <span className="stock-meta">{stock.symbol || `종목 ${stock.id}`} <i>·</i> {stock.sector}<span className="pill">가상 기업</span><button className="text-button company-profile-link" onClick={() => onCompany(stock)} disabled={presentation} aria-label={`${stock.name} 기업 소개`}>기업 소개</button></span>
+            <span className="stock-meta">{stock.symbol || `종목 ${stock.id}`} <i>·</i> {stock.sector}<button className="text-button company-profile-link" onClick={() => onCompany(stock)} disabled={presentation} aria-label={`${stock.name} 기업 소개`}>기업 소개</button></span>
           </div></div>
           <div className="instrument-price"><strong>{fmt(stock.price)}<small>원</small></strong><span className={direction(change(stock))}>{change(stock) >= 0 ? '▲' : '▼'} {fmt(Math.abs(stock.price - stock.previousClose))} ({pct(change(stock))})</span></div>
         </div>
@@ -60,7 +60,7 @@ export default function Exchange({stocks, stockId, onSelect, chart, period, setP
         </div>
         <div className="chart-session">
           <span>{chartDate ? `차트 기준 ${chartDate.replaceAll('-', '.')} · ${chartDate === today || presentation ? '최근' : '이전 거래일'}` : '체결 기록 없음'}</span>
-          <span>{presentation ? '발표용 가상 데이터' : streamReady ? '실시간 연결됨' : '실시간 연결 확인 중'}{last && !presentation ? ` · 마지막 봉 ${chartTime(last, period, true)}` : ''}</span>
+          <span>{presentation ? '발표용 가상 데이터' : [!streamReady && '실시간 연결 확인 중', last && `마지막 봉 ${chartTime(last, period, true)}`].filter(Boolean).join(' · ')}</span>
         </div>
         <CandleChart stock={stock} candles={chart.candles} period={period} showMA={showMA} loading={chart.loading} error={chart.error}
           news={news} onNews={newsLoaders ? setOpenedNews : undefined}/>
