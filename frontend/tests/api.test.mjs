@@ -501,3 +501,41 @@ test('장 시간 연장은 로그인한 회원의 토큰으로 바꾼다', async
   assert.equal(calls[1].headers.Authorization, 'Bearer jwt-1');
   assert.deepEqual(JSON.parse(calls[1].body), {extended: true});
 });
+
+test('뉴스 목록은 섹터와 페이지를 넘기고 시장 전체 뉴스는 시장 전체로 표시한다', async () => {
+  const {fetcher, calls} = fakeServer({
+    'GET /events': () => ({body: {events: [
+      {eventId: 2, category: 'RATE_CHANGE', title: '기준금리 인상', affectedSector: null, intensity: 2, publishedAt: '2027-01-04T09:00:00'},
+      {eventId: 1, category: 'POLICY', title: '정부, 디지털 산업 지원', affectedSector: 'IT', intensity: 9, publishedAt: '2027-01-01T09:00:00'},
+    ], page: 0, size: 20, totalCount: 21, hasNext: true}}),
+  });
+  const vstock = createVstockApi(createApiClient({fetcher, tokenStore: createMemoryTokenStore()}));
+
+  const all = await vstock.fetchNews();
+  assert.ok(calls[0].path.startsWith('/events?') && !calls[0].path.includes('sector='));
+  assert.equal(calls[0].headers.Authorization, undefined);
+  assert.equal(all.hasNext, true);
+  assert.deepEqual(all.items.map(n => [n.id, n.categoryLabel, n.sector, n.sectorCode, n.intensity, n.body]),
+    [[2, '금리', '시장 전체', null, 2, null], [1, '정책', 'IT', 'IT', 5, null]]);
+
+  await vstock.fetchNews({sector: 'MEDICAL', page: 1});
+  const query = new URLSearchParams(calls[1].path.split('?')[1]);
+  assert.equal(query.get('sector'), 'MEDICAL');
+  assert.equal(query.get('page'), '1');
+});
+
+test('뉴스 상세는 본문과 진행 상태를 받고, 형식이 다르면 오류다', async () => {
+  const {fetcher} = fakeServer({
+    'GET /events/1': () => ({body: {eventId: 1, dependencyType: 'INDEPENDENT', category: 'PANDEMIC', title: '감염병 확산',
+      body: '보건 당국이 경계 단계를 올렸다.', affectedSector: 'MEDICAL', intensity: 4, durationDays: 10,
+      publishedAt: '2027-02-01T09:00:00', status: 'EXPIRED'}}),
+    'GET /events': () => ({body: {events: [{title: 'id 없음'}]}}),
+  });
+  const vstock = createVstockApi(createApiClient({fetcher, tokenStore: createMemoryTokenStore()}));
+
+  const news = await vstock.fetchNewsDetail(1);
+  assert.deepEqual([news.categoryLabel, news.sector, news.body, news.durationDays, news.ongoing],
+    ['감염병', '의료', '보건 당국이 경계 단계를 올렸다.', 10, false]);
+  await assert.rejects(vstock.fetchNewsDetail(3), error => error.status === 404);
+  await assert.rejects(vstock.fetchNews(), /뉴스 목록 응답을 읽지 못했어요/);
+});

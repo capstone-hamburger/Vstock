@@ -104,6 +104,27 @@ export function toLeaderboardRow(response) {
   };
 }
 
+export const EVENT_CATEGORY_LABELS = {
+  RATE_CHANGE: '금리', EARNINGS: '실적', DISASTER: '재해', POLICY: '정책', WAR: '분쟁', PANDEMIC: '감염병', TECHNOLOGY: '기술',
+};
+export const EVENT_SECTORS = ['FINANCE', 'IT', 'MEDICAL'];
+export const EVENT_PAGE_SIZE = 20;
+
+/**
+ * 사건(뉴스) 응답 → 화면용 뉴스. 목록(GET /events)과 상세(GET /events/{id}) 공통이고, 상세에만 body·durationDays·status가 있다.
+ * affectedSector가 null이면 시장 전체 뉴스(sector: null)다.
+ */
+export function toNews(response) {
+  const sectorCode = typeof response.affectedSector === 'string' && response.affectedSector ? response.affectedSector : null;
+  return {
+    id: response.eventId, category: response.category, categoryLabel: EVENT_CATEGORY_LABELS[response.category] || response.category || '기타',
+    title: response.title ?? '', body: typeof response.body === 'string' ? response.body : null,
+    sectorCode, sector: sectorCode ? sectorLabels[sectorCode] || sectorCode : '시장 전체',
+    intensity: Math.min(5, Math.max(1, safeInt(response.intensity) || 1)), durationDays: safeInt(response.durationDays) || null,
+    publishedAt: response.publishedAt ?? '', ongoing: response.status === undefined ? null : response.status === 'PUBLISHED',
+  };
+}
+
 const toLevels = levels => Array.isArray(levels)
   ? levels.filter(level => Number.isSafeInteger(level?.price) && Number.isSafeInteger(level?.quantity))
     .map(level => ({price: level.price, quantity: level.quantity}))
@@ -418,6 +439,24 @@ export function createVstockApi(client) {
     }
   }
 
+  /** GET /events. 공개된 뉴스, 최근 공개 순. sector는 'FINANCE' | 'IT' | 'MEDICAL' | null(전체). */
+  async function fetchNews({sector = null, page = 0, size = EVENT_PAGE_SIZE} = {}) {
+    const query = new URLSearchParams({page: String(page), size: String(size)});
+    if (sector) query.set('sector', sector);
+    const data = await request(`/events?${query}`);
+    if (!data || !Array.isArray(data.events) || !data.events.every(e => Number.isSafeInteger(e?.eventId))) {
+      throw new ApiError('뉴스 목록 응답을 읽지 못했어요.');
+    }
+    return {items: data.events.map(toNews), hasNext: data.hasNext === true, totalCount: safeInt(data.totalCount)};
+  }
+
+  /** GET /events/{id}. 본문이 있는 뉴스 상세. 공개 전이거나 없으면 404. */
+  async function fetchNewsDetail(eventId) {
+    const data = await request(`/events/${encodeURIComponent(eventId)}`);
+    if (!data || data.eventId !== eventId) throw new ApiError('뉴스 응답을 읽지 못했어요.');
+    return toNews(data);
+  }
+
   /** GET /stocks/market-hours. 적용 중인 장 시간({extended, openTime, closeTime}). */
   const fetchMarketHours = () => request('/stocks/market-hours');
 
@@ -427,6 +466,6 @@ export function createVstockApi(client) {
   return {
     login, signup, logout, fetchSession, fetchStock, fetchStocks, fetchCompany, fetchOrderBook, fetchCandles,
     createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades, fetchAccount, fetchEquityHistory, createStreamTicket,
-    fetchCompetitions, fetchLeaderboard, fetchMarketHours, updateMarketHours,
+    fetchCompetitions, fetchLeaderboard, fetchMarketHours, updateMarketHours, fetchNews, fetchNewsDetail,
   };
 }

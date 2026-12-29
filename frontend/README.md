@@ -90,7 +90,7 @@ src/
 
 ## 배포 (Vercel)
 
-Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 같은 출처의 상대 경로(`/auth`, `/competitions`, `/orders`, `/stocks`, `/users`, `/stream`)로 부르므로, `vercel.json`의 rewrites가 이 경로를 운영 백엔드(`http://34.64.200.89`)로 넘긴다. 개발 서버의 Vite 프록시와 같은 역할이다. 백엔드는 HTTP만 열려 있어 HTTPS 페이지에서 직접 부르면 브라우저가 막기 때문에 rewrites를 거친다. 백엔드 주소가 바뀌면 이 파일을 함께 바꾼다.
+Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 같은 출처의 상대 경로(`/auth`, `/competitions`, `/events`, `/orders`, `/stocks`, `/users`, `/stream`)로 부르므로, `vercel.json`의 rewrites가 이 경로를 운영 백엔드(`http://34.64.200.89`)로 넘긴다. 개발 서버의 Vite 프록시와 같은 역할이다. 백엔드는 HTTP만 열려 있어 HTTPS 페이지에서 직접 부르면 브라우저가 막기 때문에 rewrites를 거친다. 백엔드 주소가 바뀌면 이 파일을 함께 바꾼다.
 
 ## 화면별 API
 
@@ -103,6 +103,7 @@ Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 �
 | 자산 추이 | `GET /users/me/equity-history?days=30` | 폐장한 날의 기록에 오늘 실시간 총자산을 이어 그린다 |
 | 주문 알림 | `POST /users/me/stream-tickets` → `GET /stream?ticket=` | 아래 참고 |
 | 투자 대회 | `GET /competitions`, `GET /competitions/{id}/leaderboard?cohort=` | 대회·구분(전체기간·중도 참가)을 바꿀 때마다 순위표를 받는다. 로그인 토큰을 실어 내 순위(`me`)를 함께 받는다 |
+| 시장 뉴스 | `GET /events?sector=&page=`, `GET /events/{id}` | 최근 공개 순 20개씩 받고 "뉴스 더 보기"로 다음 페이지를 붙인다. 섹터(금융·IT·의료)를 고르면 그 섹터 뉴스만 받는다(시장 전체 뉴스는 전체에만 나온다). 뉴스를 누르면 상세를 받아 본문·영향 범위·기간을 보여 준다 |
 
 ### 주문 알림 스트림
 
@@ -112,11 +113,7 @@ Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 �
 
 ## 아직 없는 API (화면에 준비 상태로 표시)
 
-| 요청 | 쓰는 곳 |
-| --- | --- |
-| `GET /news` | 시장 뉴스 |
-
-그 밖에 시장가 주문은 서버가 지원하지 않아 비활성화했다. 오류 응답 본문에 `message`가 없어(Spring 기본 설정) 상태 코드별 문구로 대신 표시한다.
+모든 화면이 서버 API를 쓴다. 주문 내역만 서버가 주문 목록 API에 `404`를 주면 `pending-apis.mjs`의 목록으로 준비 상태를 표시한다. 시장가 주문은 서버가 지원하지 않아 비활성화했다. 오류 응답 본문에 `message`가 없어(Spring 기본 설정) 상태 코드별 문구로 대신 표시한다.
 
 ## 발표용 화면
 
