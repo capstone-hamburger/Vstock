@@ -8,6 +8,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 
 import com.example.vstock.domain.bot.entity.Bot;
+import com.example.vstock.domain.bot.entity.BotHolding;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.order.dto.CreateOrderRequest;
 import com.example.vstock.domain.order.dto.OrderResponse;
@@ -743,7 +744,11 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     void 봇_주문은_체결_수량만_반영하고_회원만_잔고와_보유주식을_정산한다() {
         long buyer = createUser(100_000L, 0, 0);
         Bot bot = botRepository.findAll().stream().findFirst().orElseThrow();
+        // 봇 매도는 그 종목의 봇 보유 행에서 수량을 예약하고 낸다(BotRunner와 같은 순서)
         Long botOrderId = transactions.execute(status -> {
+            BotHolding holding = new BotHolding(bot.getPersona(), em.getReference(Stock.class, STOCK_ID), 5);
+            holding.reserve(5);
+            em.persist(holding);
             Order order = Order.ofBot(em.getReference(Bot.class, bot.getBotId()), em.getReference(Stock.class, STOCK_ID),
                     OrderType.SELL, 5, 10_000L);
             order.updateEngineSyncToQueued();
@@ -758,6 +763,11 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
         assertThat(order(botOrderId).getFilledQuantity()).isEqualTo(3);
         assertThat(balance(buyer)).isEqualTo(70_000L);
         assertThat(holdingQuantity(buyer)).isEqualTo(3);
+        BotHolding botHolding = transactions.execute(status -> em.createQuery(
+                "select h from BotHolding h where h.persona = :persona and h.stock.stockId = :stockId", BotHolding.class)
+                .setParameter("persona", bot.getPersona()).setParameter("stockId", STOCK_ID).getSingleResult());
+        assertThat(botHolding.getQuantity()).isEqualTo(2);
+        assertThat(botHolding.getReservedQuantity()).isEqualTo(2);
         assertThat(engine.receivedMessages()).anyMatch(m -> m.contains("\"orderId\":" + botOrderId)
                 && m.contains("\"userId\":" + (1_000_000_000_000_000_000L + bot.getBotId())));
     }
