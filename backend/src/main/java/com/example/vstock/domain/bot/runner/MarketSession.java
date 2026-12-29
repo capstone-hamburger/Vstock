@@ -7,6 +7,8 @@ import com.example.vstock.domain.bot.entity.Persona;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.bot.service.BotOrderService;
 import com.example.vstock.domain.bot.service.BotParameterService;
+import com.example.vstock.domain.market.service.MarketHours;
+import com.example.vstock.domain.market.service.MarketHoursService;
 import com.example.vstock.domain.stock.entity.Stock;
 import com.example.vstock.domain.stock.repository.StockRepository;
 import com.example.vstock.domain.stock.service.LatestPriceStore;
@@ -16,6 +18,7 @@ import com.example.vstock.infra.engine.EngineGateway;
 import com.example.vstock.infra.marketlog.MarketLogRecorder;
 import jakarta.annotation.PreDestroy;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Comparator;
@@ -35,7 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 장 운영. {@link #tick()}이 현재 시각과 엔진 연결 상태를 보고 개장·폐장하고 봇을 켜고 끈다.
- * 주말 구분 없이 매일 장이 열린다.
+ * 주말 구분 없이 매일 장이 열린다. 장 시간은 {@link MarketHoursService}에서 읽어, 연장을 켜고 끄면 재시작 없이 반영된다.
  *
  * <pre>
  * 개장 (장 시간이 됐는데 아직 개장 전)
@@ -45,6 +48,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 장중
  *   엔진 연결이 끊기면 봇만 중지한다 (끊긴 동안에는 엔진에 취소를 보낼 수 없다)
  *   엔진이 다시 준비되면 봇 주문을 엔진을 거쳐 전부 취소하고 봇을 다시 시작한다
+ *   봇이 거래할 수 없는 가격에 묶이면 현재가를 되돌리고 봇을 다시 시작한다 ({@link MarketPriceRecovery})
  * 폐장 (장 시간이 지났는데 개장 상태)
  *   ① 봇 중지 → ② 봇 미체결 주문 취소(엔진 미연결이면 다음 개장 때 정리) → ③ 종가 → 다음 날 기준가
  *   ④ 일별 요약 CSV → ⑤ {@link MarketClosedEvent} 발행 (회원 일별 자산 기록)
@@ -66,6 +70,7 @@ public class MarketSession {
 
     private final Clock clock;
     private final MarketRules marketRules;
+    private final MarketHoursService marketHoursService;
     private final BotProperties botProperties;
     private final StockRepository stockRepository;
     private final BotRepository botRepository;
@@ -74,6 +79,7 @@ public class MarketSession {
     private final BotRunner botRunner;
     private final EngineGateway gateway;
     private final LatestPriceStore latestPriceStore;
+    private final MarketPriceRecovery marketPriceRecovery;
     private final MarketLogRecorder marketLogRecorder;
     private final TransactionTemplate transactionTemplate;
     private final ApplicationEventPublisher events;
@@ -87,15 +93,19 @@ public class MarketSession {
     private List<RunningBot> todayBots = List.of();
     // 엔진 대기 경고를 상태가 바뀔 때만 한 번 남기기 위한 표시
     private boolean waitingForEngine;
+    private Instant botsStartedAt = Instant.EPOCH;
 
-    public MarketSession(Clock clock, MarketRules marketRules, BotProperties botProperties,
+    public MarketSession(Clock clock, MarketRules marketRules, MarketHoursService marketHoursService,
+                         BotProperties botProperties,
                          StockRepository stockRepository, BotRepository botRepository,
                          BotParameterService botParameterService, BotOrderService botOrderService,
                          BotRunner botRunner, EngineGateway gateway, LatestPriceStore latestPriceStore,
-                         MarketLogRecorder marketLogRecorder, PlatformTransactionManager transactionManager,
+                         MarketPriceRecovery marketPriceRecovery, MarketLogRecorder marketLogRecorder,
+                         PlatformTransactionManager transactionManager,
                          ApplicationEventPublisher events) {
         this.clock = clock;
         this.marketRules = marketRules;
+        this.marketHoursService = marketHoursService;
         this.botProperties = botProperties;
         this.stockRepository = stockRepository;
         this.botRepository = botRepository;
@@ -104,6 +114,7 @@ public class MarketSession {
         this.botRunner = botRunner;
         this.gateway = gateway;
         this.latestPriceStore = latestPriceStore;
+        this.marketPriceRecovery = marketPriceRecovery;
         this.marketLogRecorder = marketLogRecorder;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.events = events;
@@ -128,15 +139,17 @@ public class MarketSession {
     /** 현재 시각과 엔진 상태에 맞게 개장·폐장하거나 봇을 켜고 끈다. */
     public synchronized void tick() {
         LocalDateTime now = LocalDateTime.now(clock);
-        boolean marketHours = marketRules.isOpen(now.toLocalTime());
+        MarketHours hours = marketHoursService.findMarketHours();
+        boolean marketHours = hours.isOpen(now.toLocalTime());
         if (marketHours && !open) {
-            open(now);
+            open(now, hours);
         } else if (!marketHours && open) {
             close();
         } else if (open) {
             // 분이 바뀌었으면 지난 분의 시장 검증 로그를 쓴다
             marketLogRecorder.onTick(now);
             syncBotsWithEngine();
+            recoverStalledPrice();
         }
     }
 
@@ -144,7 +157,7 @@ public class MarketSession {
         return open;
     }
 
-    private void open(LocalDateTime now) {
+    private void open(LocalDateTime now, MarketHours hours) {
         LocalDate today = now.toLocalDate();
         Optional<Stock> first = stockRepository.findAll().stream().min(Comparator.comparing(Stock::getStockId));
         if (first.isEmpty()) {
@@ -154,10 +167,9 @@ public class MarketSession {
         stock = first.get();
 
         // ② 오늘의 봇 파라미터
-        BotProperties.Market market = botProperties.market();
         botParameterService.prepareTodayParameters(stock);
         Map<Long, DecisionParameter> parameters = botParameterService.applyTodayParameters(
-                stock, today.atTime(market.openTime()), today.atTime(market.closeTime()));
+                stock, today.atTime(hours.openTime()), today.atTime(hours.closeTime()));
         todayBots = botRepository.findAllById(parameters.keySet()).stream()
                 .sorted(Comparator.comparing(Bot::getBotId))
                 .map(bot -> new RunningBot(bot, parameters.get(bot.getBotId()),
@@ -197,6 +209,37 @@ public class MarketSession {
         }
         waitingForEngine = false;
         botRunner.start(stock, todayBots);
+        botsStartedAt = clock.instant();
+    }
+
+    // 봇이 거래할 수 없는 가격에 묶였으면 가격을 되돌리고 봇 주문을 정리한 뒤 다시 시작한다
+    private void recoverStalledPrice() {
+        Long stockId = stock.getStockId();
+        Instant now = clock.instant();
+        if (!botRunner.isRunning() || !marketPriceRecovery.isStalled(stockId, botsStartedAt, now)) {
+            return;
+        }
+        long currentPrice = latestPriceStore.findPrice(stockId).orElse(stock.getCurrentPrice());
+        long basePrice = stock.getBasePrice();
+        Optional<Long> recovery = marketPriceRecovery.findRecoveryPrice(todayBots, currentPrice, basePrice);
+        if (recovery.isEmpty()) {
+            return;
+        }
+        long price = recovery.get();
+        log.warn("체결 없이 봇이 거래할 수 없는 가격에 묶여 현재가를 되돌립니다. stockId={} {}원 → {}원 (기준가 {}원)",
+                stockId, currentPrice, price, basePrice);
+        botRunner.stop();
+        if (!marketRules.isWithinPriceLimit(price, basePrice)) {
+            stock = transactionTemplate.execute(status -> {
+                Stock managed = stockRepository.findById(stockId)
+                        .orElseThrow(() -> new IllegalStateException("종목이 없습니다. stockId=" + stockId));
+                managed.updateBasePrice(price);
+                return managed;
+            });
+            log.warn("되돌린 가격이 가격제한폭 밖이라 기준가도 {}원으로 바꿉니다. stockId={}", price, stockId);
+        }
+        marketPriceRecovery.updatePrice(stockId, price, now);
+        syncBotsWithEngine();
     }
 
     private void close() {

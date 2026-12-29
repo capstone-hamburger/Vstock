@@ -36,6 +36,11 @@ public class LatestPriceStore {
         return Optional.ofNullable(prices.get(stockId)).map(LatestPrice::price);
     }
 
+    /** 현재가가 정해진 시각. 보통 마지막 체결 시각이다. */
+    public Optional<Instant> findExecutedAt(Long stockId) {
+        return Optional.ofNullable(prices.get(stockId)).map(LatestPrice::executedAt);
+    }
+
     private record LatestPrice(long price, Instant executedAt) {
     }
 }
