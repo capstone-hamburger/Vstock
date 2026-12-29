@@ -4,7 +4,6 @@
     {"source": "/auth/:path*", "destination": "http://34.64.200.89/auth/:path*"},
     {"source": "/competitions", "destination": "http://34.64.200.89/competitions"},
     {"source": "/competitions/:path*", "destination": "http://34.64.200.89/competitions/:path*"},
-    {"source": "/market-hours", "destination": "http://34.64.200.89/market-hours"},
     {"source": "/orders", "destination": "http://34.64.200.89/orders"},
     {"source": "/orders/:path*", "destination": "http://34.64.200.89/orders/:path*"},
     {"source": "/stocks", "destination": "http://34.64.200.89/stocks"},
