@@ -522,6 +522,12 @@ test('뉴스 목록은 섹터와 페이지를 넘기고 시장 전체 뉴스는 
   const query = new URLSearchParams(calls[1].path.split('?')[1]);
   assert.equal(query.get('sector'), 'MEDICAL');
   assert.equal(query.get('page'), '1');
+
+  await vstock.fetchNews({from: '2027-01-04T09:00:00', size: 100});
+  const range = new URLSearchParams(calls[2].path.split('?')[1]);
+  assert.equal(range.get('from'), '2027-01-04T09:00:00');
+  assert.equal(range.get('to'), null);
+  assert.equal(range.get('size'), '100');
 });
 
 test('뉴스 상세는 본문과 진행 상태를 받고, 형식이 다르면 오류다', async () => {

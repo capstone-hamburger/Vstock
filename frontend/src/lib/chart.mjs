@@ -76,3 +76,38 @@ export function chartTime(candle, period, full = false) {
 
 /** 차트 데이터가 여러 날짜에 걸쳐 있는지. 축 표기 형식을 고를 때 쓴다. */
 export const spansDays = candles => candles.length > 1 && kst(candles[0].time * 1000).date !== kst(candles.at(-1).time * 1000).date;
+
+/** 서버 LocalDateTime 문자열(KST, 예: 2027-01-04T09:00:00) → epoch 초. 형식이 다르면 null. */
+export function serverTimeToEpoch(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(value ?? '');
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second] = match.map(part => Number(part ?? 0));
+  return Date.UTC(year, month - 1, day, hour, minute, second) / 1000 - 9 * 3600;
+}
+
+/** epoch 초 → 서버 LocalDateTime 문자열(KST). 서버에 기간(from·to)을 넘길 때 쓴다. */
+export function epochToServerTime(epochSeconds) {
+  const {date, time} = kst(epochSeconds * 1000);
+  return `${date}T${time}`;
+}
+
+/**
+ * 뉴스를 공개 시각이 속한 봉에 붙인다. 그 시간에 체결이 없어 봉이 없으면 그 뒤 첫 봉에 붙인다.
+ * 첫 봉보다 앞이거나 마지막 봉보다 뒤(아직 체결 없음)인 뉴스는 뺀다.
+ * @returns {{index: number, items: object[]}[]} index(봉 위치) 오름차순. 같은 봉의 뉴스는 공개 순서대로
+ */
+export function newsMarkers(candles, news, period) {
+  if (!candles.length) return [];
+  const byIndex = new Map();
+  const timed = news.map(item => ({item, time: serverTimeToEpoch(item.publishedAt)}))
+    .filter(({time}) => time !== null).sort((a, b) => a.time - b.time);
+  for (const {item, time} of timed) {
+    const start = bucketStart(time, period);
+    if (start < candles[0].time) continue;
+    const index = candles.findIndex(candle => candle.time >= start);
+    if (index < 0) continue;
+    if (!byIndex.has(index)) byIndex.set(index, []);
+    byIndex.get(index).push(item);
+  }
+  return [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(([index, items]) => ({index, items}));
+}
