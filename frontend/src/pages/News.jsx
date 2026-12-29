@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Empty, Icon} from '../components/common.jsx';
-import NewsDialog, {intensityLabel} from '../components/NewsDialog.jsx';
+import NewsDialog from '../components/NewsDialog.jsx';
 import {EVENT_SECTORS} from '../api/vstock.mjs';
 import {serverDateTime} from '../lib/format.mjs';
 
@@ -59,23 +59,23 @@ export default function News({loaders, onExchange}) {
     content = <>
       <button className="featured-news" onClick={() => setOpened(featured)}>
         <div className="featured-visual"><div className="editorial-grid"/><div className="editorial-chart"><Icon name="news" size={96}/></div><span className="visual-tag">LATEST · {featured.categoryLabel}</span></div>
-        <div className="featured-content"><NewsMeta news={featured}/><h2>{featured.title}</h2><p>영향 크기 {intensityLabel(featured.intensity)} · 눌러서 본문을 읽어 보세요.</p><span>자세히 보기 <Icon name="chevron" size={15}/></span></div>
+        <div className="featured-content"><NewsMeta news={featured}/><h2>{featured.title}</h2><p>눌러서 본문을 읽어 보세요.</p><span>자세히 보기 <Icon name="chevron" size={15}/></span></div>
       </button>
       {!!rest.length && <div className="news-grid" style={{marginTop: 20}}>{rest.map((news, index) => <button key={news.id} className="news-card" onClick={() => setOpened(news)}>
         <div className={`news-card-art art-${index % 4}`}><Icon name="news" size={42}/><span>{news.categoryLabel}</span></div>
-        <NewsMeta news={news}/><h3>{news.title}</h3><small><span>영향 {intensityLabel(news.intensity)}</span><span>읽기 →</span></small>
+        <NewsMeta news={news}/><h3>{news.title}</h3><small>읽기 →</small>
       </button>)}</div>}
       {list.error && <p className="form-error">{list.error}</p>}
       {list.hasNext && <div style={{display: 'flex', justifyContent: 'center', marginTop: 24}}><button className="button" disabled={list.loading} onClick={list.more}>{list.loading ? '불러오는 중' : '뉴스 더 보기'}</button></div>}
     </>;
   }
 
-  return <div className="news-layout">
-    <div>
-      <div className="news-filters" style={{marginTop: 0}}>{sectorFilters.map(filter => <button key={filter.label} className={sector === filter.code ? 'active' : ''} aria-pressed={sector === filter.code} onClick={() => setSector(filter.code)}>{filter.label}</button>)}</div>
-      {content}
+  return <>
+    <div className="news-filters" style={{marginTop: 0}}>{sectorFilters.map(filter => <button key={filter.label} className={sector === filter.code ? 'active' : ''} aria-pressed={sector === filter.code} onClick={() => setSector(filter.code)}>{filter.label}</button>)}</div>
+    <div className="news-layout">
+      <div>{content}</div>
+      <aside className="news-sidebar"><section className="news-method"><h3>같은 소식, 다른 판단</h3><p>공격형 · 안정형 · 추세추종형 투자자 봇은<br/>같은 뉴스에도 각자의 성향대로 반응해요.</p><button onClick={onExchange}>시장 움직임 보기 →</button></section></aside>
     </div>
-    <aside className="news-sidebar"><section className="news-method"><h3>같은 소식, 다른 판단</h3><p>공격형 · 안정형 · 추세추종형 투자자 봇은<br/>같은 뉴스에도 각자의 성향대로 반응해요.</p><button onClick={onExchange}>시장 움직임 보기 →</button></section></aside>
     {opened && <NewsDialog news={opened} loaders={loaders} onClose={() => setOpened(null)}/>}
-  </div>;
+  </>;
 }

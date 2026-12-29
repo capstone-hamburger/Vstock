@@ -38,7 +38,7 @@ function readSession() {
 }
 
 function Heading({page, onGuide, children}) {
-  return <div className="page-heading"><div><div className="eyebrow">VSTOCK <span>/ {page === 'exchange' ? 'LIVE EXCHANGE' : 'YOUR MARKET'}</span></div><h1>{pages[page]}</h1><p>{descriptions[page]}</p></div><div className="heading-actions">{children}<button className="button secondary small" onClick={onGuide}><Icon name="spark" size={15}/> 이용 가이드</button></div></div>;
+  return <div className="page-heading"><div><h1>{pages[page]}</h1><p>{descriptions[page]}</p></div><div className="heading-actions">{children}<button className="button secondary small" onClick={onGuide}><Icon name="spark" size={15}/> 이용 가이드</button></div></div>;
 }
 
 function useClock() {
@@ -231,7 +231,7 @@ function Market({session, onSessionLost, onLogout}) {
       <aside className="rail" aria-label="주 메뉴"><nav id="navigation">{Object.entries(pages).map(([key, label]) => <a key={key} className={`rail-link ${page === key ? 'active' : ''}`} href={`#${key}`} aria-current={page === key ? 'page' : undefined}><span className="rail-icon"><Icon name={key} size={22}/></span><span>{label}</span></a>)}</nav></aside>
       <div className="main-shell">
         <header className="topbar">
-          <a className="brandline" href="#exchange">V<span>stock</span><b>가상시장</b></a>
+          <a className="brandline" href="#exchange">V<span>stock</span></a>
           <div className="top-actions">
             <span className="market-status"><i/>{clock.date.replaceAll('-', '.')} · {clock.time}<span className="status-caption">KST</span></span>
             <span className={`stream-status ${streamReady ? 'connected' : 'reconnecting'}`} role="status">{streamReady ? '실시간 연결' : '연결 확인 중'}</span>
@@ -250,7 +250,10 @@ function Market({session, onSessionLost, onLogout}) {
           </div>}
           {content}
         </main>
-        <footer className="market-footer"><span><i className="live-dot"/> 가상 기업과 가상 자금으로 거래하는 모의투자</span><button onClick={() => setModal({type: 'guide'})}>이용 안내 ↗</button><span className="footer-right">팀 hamburger · CAPSTONE DESIGN</span></footer>
+        <footer className="market-footer"><div>
+          <p><b>Vstock</b>가상 기업과 가상 자금으로 거래하는 모의투자</p>
+          <p><button onClick={() => setModal({type: 'guide'})}>이용 안내</button><span>팀 hamburger</span></p>
+        </div></footer>
       </div>
     </div>
     <div className="toast-stack" aria-live="polite">{toasts.map(toast => <div className={`toast ${toast.kind}`} key={toast.id}><Icon name={toast.kind === 'success' ? 'check' : 'spark'} size={18}/><span>{toast.message}</span></div>)}</div>

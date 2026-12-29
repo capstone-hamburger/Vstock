@@ -42,7 +42,7 @@ export default function Competitions({competitions: presentation = null, loaders
   const server = useLiveCompetitions(live ? loaders : null, selected, cohort);
   const competitions = live ? server.competitions : presentation;
 
-  const hero = <section className="competition-hero"><div><span className="eyebrow">VSTOCK INVESTMENT LEAGUE</span><h2>나만의 투자 전략으로,<br/>이번 대회의 순위를 바꿔 보세요.</h2><p>같은 시장, 서로 다른 판단. 실제 거래 성과가 순위로 이어져요.</p>{competitions && <span className="competition-live"><i/> {live ? '실시간 집계' : '발표용 가상 순위'}</span>}</div><div className="trophy-art"><Icon name="competitions" size={104}/><span>YOUR<br/><b>LEAGUE</b></span></div></section>;
+  const hero = <section className="competition-hero"><div><span className="eyebrow">VSTOCK INVESTMENT LEAGUE</span><h2>나만의 투자 전략으로,<br/>이번 대회의 순위를 바꿔 보세요.</h2><p>같은 시장, 서로 다른 판단. 실제 거래 성과가 순위로 이어져요.</p>{!live && <span className="competition-live"><i/> 발표용 가상 순위</span>}</div><div className="trophy-art"><Icon name="competitions" size={104}/><span>YOUR<br/><b>LEAGUE</b></span></div></section>;
   if (!competitions) {
     return <>{hero}<section className="panel leaderboard-panel">
       <Empty title={server.error ? '대회 정보를 불러오지 못했어요.' : '대회 정보를 불러오고 있어요.'}>{server.error || null}</Empty>
