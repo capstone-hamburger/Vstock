@@ -28,7 +28,7 @@ export default function Login({onLogin, onSignup, error, setError}) {
     run(() => onSignup({name: name.trim(), email: email.trim(), password}));
   }
   return <div className="auth-page">
-    <header className="auth-header"><a className="brandline" href="#exchange">V<span>stock</span></a><span className="pill">CAPSTONE DESIGN</span></header>
+    <header className="auth-header"><a className="brandline" href="#exchange">V<span>stock</span></a></header>
     <main className="auth-layout">
       <section className="auth-story"><div className="eyebrow">LEARN BY INVESTING</div><h1>첫 투자 연습,<br/><span>나의 판단으로.</span></h1><p>가상 기업과 투자자들이 만드는 시장에서<br/>뉴스를 읽고, 주문하고, 나만의 전략을 발견하세요.</p>
         <div className="auth-preview"><div><span className="stock-emblem">VS</span><span><b>나의 새로운 투자 계좌</b><small>가상 자금으로 시작하는 모의투자</small></span></div><strong>10,000,000<small>원</small></strong><svg viewBox="0 0 440 120" aria-hidden="true"><defs><linearGradient id="previewFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#3182f6" stopOpacity=".18"/><stop offset="1" stopColor="#3182f6" stopOpacity="0"/></linearGradient></defs><path d="M0 104 30 96 50 105 90 70 112 81 150 57 180 72 211 35 240 47 272 25 300 36 332 13 360 22 400 8 440 0V120H0Z" fill="url(#previewFill)"/><path d="M0 104 30 96 50 105 90 70 112 81 150 57 180 72 211 35 240 47 272 25 300 36 332 13 360 22 400 8 440 0" fill="none" stroke="#3182f6" strokeWidth="3"/></svg><small className="auth-illustration-label">서비스 안내용 이미지 · 실제 수익률 아님</small></div>
