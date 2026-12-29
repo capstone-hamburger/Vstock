@@ -3,6 +3,7 @@ import {Empty, Icon} from '../components/common.jsx';
 import {fmt, money, pct, direction} from '../lib/format.mjs';
 
 const cohortLabel = cohort => cohort === 'late' ? '중도 참가' : '전체기간';
+const rowSign = row => row?.baseAsset != null ? row.equity - row.baseAsset : row?.returnPct;
 
 /** 서버 대회 목록과 선택한 대회·구분의 순위표. loaders = {fetchCompetitions, fetchLeaderboard(id, cohort)}. */
 function useLiveCompetitions(loaders, selected, cohort) {
@@ -58,7 +59,7 @@ export default function Competitions({competitions: presentation = null, loaders
   return <>{hero}
     <div className="competition-stats">
       <div><span>내 순위{me && ` · ${cohortLabel(me.cohort)}`}</span><strong>{me?.rank || '—'}<small>{me ? '위' : '집계 대기'}</small></strong></div>
-      <div><span>내 기간 수익률</span><strong className={me ? direction(me.returnPct) : ''}>{me ? pct(me.returnPct) : '—'}</strong></div>
+      <div><span>내 기간 수익률</span><strong className={me ? direction(me.returnPct, rowSign(me)) : ''}>{me ? pct(me.returnPct, rowSign(me)) : '—'}</strong></div>
       <div><span>참가자</span><strong>{competition.participantCount ?? base.leaderboard?.length ?? 0}<small>명</small></strong></div>
       <div><span>참가 상태</span><strong className="small-value">자동 참가</strong></div>
     </div>
@@ -75,7 +76,7 @@ export default function Competitions({competitions: presentation = null, loaders
           <td><span className={`rank ${row.rank <= 3 ? 'top-rank' : ''}`}>{row.rank <= 3 ? ['①', '②', '③'][row.rank - 1] : row.rank}</span></td>
           <td><span className="participant"><span className="avatar" style={{'--avatar-color': row.isUser ? '#3182f6' : ['#6b7db7', '#71a497', '#b79874', '#a18ac4'][i % 4]}}>{row.name.slice(0, 1)}</span><b>{row.name}</b>{row.isUser && <span className="pill">나</span>}</span></td>
           <td>{money(row.equity)}</td>
-          <td className={direction(row.returnPct)}><b>{pct(row.returnPct)}</b></td>
+          <td className={direction(row.returnPct, rowSign(row))}><b>{pct(row.returnPct, rowSign(row))}</b></td>
           <td className="muted">{fmt(row.days)}거래일</td>
         </tr>)}
       </tbody></table></div> : <Empty title={`아직 ${cohortLabel(cohort)} 참가자가 없어요.`}>{cohort === 'official' && live ? '대회 시작 전에 가입한 회원이 전체기간 순위에 올라요. 이번 기간에 가입했다면 중도 참가 순위를 확인해 보세요.' : null}</Empty>}
