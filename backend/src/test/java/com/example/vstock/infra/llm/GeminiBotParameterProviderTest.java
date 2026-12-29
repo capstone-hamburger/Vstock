@@ -20,6 +20,9 @@ import com.example.vstock.domain.bot.entity.Persona;
 import com.example.vstock.domain.bot.repository.BotParameterRepository;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.bot.service.BotParameterProposal;
+import com.example.vstock.domain.event.entity.EventCategory;
+import com.example.vstock.domain.event.service.ActiveEventReaction;
+import com.example.vstock.domain.event.service.EventReactionProvider;
 import com.example.vstock.domain.stock.entity.CandleInterval;
 import com.example.vstock.domain.stock.entity.Sector;
 import com.example.vstock.domain.stock.entity.Stock;
@@ -30,9 +33,11 @@ import com.example.vstock.global.common.MarketTime;
 import com.example.vstock.global.config.BotProperties;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
@@ -41,6 +46,8 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -54,6 +61,8 @@ class GeminiBotParameterProviderTest {
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 30, 9, 0);
 
     private final GeminiClient client = mock(GeminiClient.class);
+    @SuppressWarnings("unchecked")
+    private final ObjectProvider<EventReactionProvider> eventProvider = mock(ObjectProvider.class);
     private final BotRepository botRepository = mock(BotRepository.class);
     private final BotParameterRepository botParameterRepository = mock(BotParameterRepository.class);
     private final StockCandleRepository stockCandleRepository = mock(StockCandleRepository.class);
@@ -76,6 +85,48 @@ class GeminiBotParameterProviderTest {
         assertThat(provider.findProposal(Persona.CONSERVATIVE, BotSide.BUYER))
                 .isEqualTo(new BotParameterProposal(9_900, 40, 1));
         verify(client, never()).generateJson(anyString(), any());
+    }
+
+    @Test
+    void 오늘의_사건_중_이_종목_섹터와_시장_전체_사건과_반응_강도를_프롬프트에_넣는다() {
+        EventReactionProvider events = mock(EventReactionProvider.class);
+        when(eventProvider.getIfAvailable()).thenReturn(events);
+        LocalDate today = NOW.toLocalDate();
+        ActiveEventReaction itNews = new ActiveEventReaction(7L, EventCategory.POLICY, "정부, 디지털 산업 지원",
+                Sector.IT, 3, new BigDecimal("1.400"), 10);
+        ActiveEventReaction market = new ActiveEventReaction(8L, EventCategory.RATE_CHANGE, "기준금리 인상", null, 2,
+                new BigDecimal("0.800"), 30);
+        ActiveEventReaction medical = new ActiveEventReaction(9L, EventCategory.PANDEMIC, "감염병 확산",
+                Sector.MEDICAL, 4, new BigDecimal("1.900"), 0);
+        for (Persona persona : Persona.values()) {
+            when(events.findActiveReactions(persona, today)).thenReturn(List.of(itNews, market, medical));
+        }
+        when(client.generateJson(anyString(), any())).thenReturn(answer(50, 10, 6));
+
+        provider("key").prepare(stock);
+
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(client).generateJson(prompt.capture(), any());
+        assertThat(prompt.getValue())
+                .contains("[POLICY] 정부, 디지털 산업 지원 (IT 섹터, 강도 3/5)", "AGGRESSIVE 1.400",
+                        "[RATE_CHANGE] 기준금리 인상 (시장 전체, 강도 2/5)", "호재")
+                .doesNotContain("감염병 확산");
+    }
+
+    @Test
+    void 사건이_없거나_읽지_못해도_봇_값을_정한다() {
+        EventReactionProvider events = mock(EventReactionProvider.class);
+        when(eventProvider.getIfAvailable()).thenReturn(events);
+        when(events.findActiveReactions(any(), any())).thenThrow(new IllegalStateException("DB 오류"));
+        when(client.generateJson(anyString(), any())).thenReturn(answer(50, 10, 6));
+        GeminiBotParameterProvider provider = provider("key");
+
+        provider.prepare(stock);
+
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(client).generateJson(prompt.capture(), any());
+        assertThat(prompt.getValue()).contains("[오늘의 사건(뉴스)]\n- 없음");
+        assertThat(provider.findProposal(Persona.AGGRESSIVE, BotSide.BUYER).midPrice()).isEqualTo(10_000);
     }
 
     @Test
@@ -231,7 +282,7 @@ class GeminiBotParameterProviderTest {
         Clock clock = Clock.fixed(NOW.atZone(MarketTime.ZONE).toInstant(), MarketTime.ZONE);
         return new GeminiBotParameterProvider(llm, client, new FixedBotParameterProvider(botProperties), botProperties,
                 botProperties.market().toRules(), botRepository, botParameterRepository, stockCandleRepository,
-                latestPriceStore, clock);
+                latestPriceStore, clock, eventProvider);
     }
 
     private void givenPrevious(Persona persona, BotSide side, long midPrice, long step, double rate) {

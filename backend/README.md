@@ -420,14 +420,15 @@ com.example.vstock
 
 - 사건은 그날 장 시작 시각(09:00)에 공개되도록 맞춘다. 봇이 하루치 값을 개장 때 정하기 때문이다.
 - LLM 호출은 트랜잭션 밖에서 하고, 검증(`EventLlmResponseValidator`)을 통과한 값만 저장한다. 형식 오류면 한 번 더 부르고, 그래도 실패하면 저장하지 않아 직전 값이 유지된다. 범위를 벗어난 값은 경계값으로, 직전 값 대비 민감도 0.3·지연 60분을 넘는 변화는 그만큼으로 보정한다. 시도마다 `llm_call_logs`에 응답과 검증 결과를 남긴다.
-- 봇은 `EventReactionProvider.findActiveReactions(persona, date)`로 그날 사건과 반응값을 읽는다(봇 러너 연결은 다음 작업). 반응값이 아직 없으면 민감도 1.0, 지연 0분이다.
+- 봇은 `EventReactionProvider.findActiveReactions(persona, date)`로 그날 사건과 반응값을 읽는다. 반응값이 아직 없으면 민감도 1.0, 지연 0분이다.
+- 사건은 가격을 직접 바꾸지 않는다. 개장 때 Gemini가 봇 값을 정할 때(`GeminiBotParameterProvider`) 그 종목 섹터와 시장 전체 사건의 제목·강도·페르소나별 반응 강도를 프롬프트에 넣어, 호재·악재 판단이 봇의 주문 확률에 반영된다. `GEMINI_API_KEY`가 없으면 설정값을 쓰므로 사건도 반영되지 않는다.
 
 | 설정 | 환경변수 | 기본값 | 설명 |
 | --- | --- | --- | --- |
-| `vstock.event.llm-provider` | `EVENT_LLM_PROVIDER` | `none` | `fake`면 고정 샘플(`FakeEventLlmClient`)로 사건을 만든다. `none`이면 만들지 않는다. 실제 Gemini 구현체는 아직 없다 |
+| `vstock.event.llm-provider` | `EVENT_LLM_PROVIDER` | `none` | `gemini`면 Gemini(`GeminiEventLlmClient`, 키는 `GEMINI_API_KEY`)로, `fake`면 고정 샘플(`FakeEventLlmClient`)로 사건을 만든다. `none`이면 만들지 않는다 |
 | `vstock.event.scheduler.auto-run` | `EVENT_SCHEDULER_AUTO_RUN` | `false` | `true`면 위 작업을 스스로 실행한다 |
 
-로컬에서 확인하려면 `EVENT_LLM_PROVIDER=fake EVENT_SCHEDULER_AUTO_RUN=true`로 띄운다. 기동 직후 연간 일정이 생기고, 첫 사건은 다음 장 시작에 공개된다.
+로컬에서 확인하려면 `EVENT_LLM_PROVIDER=fake EVENT_SCHEDULER_AUTO_RUN=true`로 띄운다. 운영은 `EVENT_LLM_PROVIDER=gemini EVENT_SCHEDULER_AUTO_RUN=true`와 `GEMINI_API_KEY`를 함께 넣는다. Gemini 호출이 실패하면 저장하지 않고 기록만 남기며, 연간 일정은 다음 기동 때 다시 시도한다. 기동 직후 연간 일정이 생기고, 첫 사건은 다음 장 시작에 공개된다.
 
 ## 체결 엔진 연동
 

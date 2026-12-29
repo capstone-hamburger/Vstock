@@ -40,7 +40,7 @@ vstock:
     max-attempts: 3
     retry-wait: 3s
   event:
-    # 사건(뉴스)을 만드는 LLM. fake면 고정 샘플(FakeEventLlmClient)을 쓰고, none이면 사건을 만들지 않는다
+    # 사건(뉴스)을 만드는 LLM. gemini면 Gemini(키는 vstock.llm.api-key), fake면 고정 샘플(FakeEventLlmClient), none이면 만들지 않는다
     llm-provider: ${EVENT_LLM_PROVIDER:none}
     scheduler:
       # true면 연간 일정(기동 직후 + 매년 1월 1일)과 매일 반응값·상태 전이를 스스로 실행한다

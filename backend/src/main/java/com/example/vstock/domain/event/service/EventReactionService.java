@@ -106,7 +106,8 @@ public class EventReactionService implements EventReactionProvider {
                 .collect(Collectors.toMap(r -> r.getEvent().getEventId(), Function.identity(), (first, older) -> first));
         return active.stream().map(event -> {
             EventReactionParam reaction = latest.get(event.getEventId());
-            return new ActiveEventReaction(event.getEventId(), event.getCategory(), event.getAffectedSector(),
+            return new ActiveEventReaction(event.getEventId(), event.getCategory(), event.getTitle(),
+                    event.getAffectedSector(),
                     event.getIntensity(),
                     reaction == null ? DEFAULT_SENSITIVITY : reaction.getSensitivity(),
                     reaction == null ? DEFAULT_DELAY_MINUTES : reaction.getDelayMinutes());

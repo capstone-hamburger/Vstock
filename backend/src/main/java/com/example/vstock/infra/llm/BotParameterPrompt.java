@@ -42,6 +42,14 @@ final class BotParameterPrompt {
      * @param limits       봇마다 지금 값과 허용 범위
      */
     static String build(Stock stock, long currentPrice, List<StockCandle> dailyCandles, List<BotLimit> limits) {
+        return build(stock, currentPrice, dailyCandles, limits, List.of());
+    }
+
+    /**
+     * @param events 오늘 이 종목에 영향을 주는 사건(뉴스)과 페르소나별 반응 강도. 없으면 빈 목록
+     */
+    static String build(Stock stock, long currentPrice, List<StockCandle> dailyCandles, List<BotLimit> limits,
+                        List<EventLine> events) {
         return """
                 너는 가상 주식시장에서 거래하는 AI 투자자 봇들의 하루 매매 성향을 정한다.
                 가상 기업만 있는 시장이며 실제 시세와는 관계가 없다.
@@ -62,6 +70,9 @@ final class BotParameterPrompt {
                 [지금 값과 허용 범위]
                 %s
 
+                [오늘의 사건(뉴스)]
+                %s
+
                 [규칙]
                 - 봇 %d개를 하나도 빠뜨리지 않고 정한다.
                 - 페르소나의 성향과 최근 시세에 맞게 정한다. 모든 봇이 같은 방향으로 움직이지 않게 한다.
@@ -69,8 +80,33 @@ final class BotParameterPrompt {
                 - stance는 reason의 결론이다. 주문을 늘리면 MORE, 줄이면 LESS, 그대로면 NEUTRAL.
                 - orderProbability는 stance에 맞춘다. MORE면 50보다 크게, LESS면 50보다 작게, NEUTRAL이면 50 근처.
                 - 매도 봇의 MORE는 더 많이 판다는 뜻이다. 차익 실현이나 손절을 하려는 매도 봇은 MORE다.
+                - 오늘의 사건이 있으면 뉴스가 이 종목에 호재인지 악재인지 판단해 반영한다. 호재면 매수 봇을, 악재면 매도 봇을 MORE 쪽으로 움직인다.
+                - 반응 강도는 그 페르소나가 사건에 얼마나 반응하는지다(1.0이 보통, 0이면 무시, 2.0이면 매우 강하게). 강할수록 확률을 50에서 더 멀리 둔다.
                 """.formatted(personaLines(), stockLines(stock, currentPrice, dailyCandles), limitLines(limits),
-                limits.size());
+                eventLines(events), limits.size());
+    }
+
+    /**
+     * 프롬프트에 넣을 사건 한 줄.
+     *
+     * @param sector       영향 섹터 이름. null이면 시장 전체
+     * @param sensitivities 페르소나별 반응 강도
+     */
+    record EventLine(String category, String title, String sector, int intensity,
+                     java.util.Map<Persona, java.math.BigDecimal> sensitivities) {
+    }
+
+    private static String eventLines(List<EventLine> events) {
+        if (events.isEmpty()) {
+            return "- 없음";
+        }
+        return events.stream()
+                .map(e -> "- [%s] %s (%s, 강도 %d/5) | 반응 강도 %s".formatted(e.category(), e.title(),
+                        e.sector() == null ? "시장 전체" : e.sector() + " 섹터", e.intensity(),
+                        e.sensitivities().entrySet().stream()
+                                .map(entry -> entry.getKey() + " " + entry.getValue().toPlainString())
+                                .collect(Collectors.joining(", "))))
+                .collect(Collectors.joining("\n"));
     }
 
     static Map<String, Object> responseSchema() {
@@ -104,7 +140,7 @@ final class BotParameterPrompt {
                 .collect(Collectors.joining("\n"));
     }
 
-    private static String traits(Persona persona) {
+    static String traits(Persona persona) {
         return switch (persona) {
             case AGGRESSIVE -> "거래가 잦고 보유 기간이 짧다. 단기 가격 변화에 크게 반응한다.";
             case CONSERVATIVE -> "거래가 드물고, 가치보다 싸면 사서 오래 보유한다. 급한 가격 변화에는 신중하다.";
