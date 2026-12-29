@@ -547,7 +547,7 @@ OPEN=$(date -v+1M +%H:%M); CLOSE=$(date -v+31M +%H:%M); echo "개장 $OPEN / 폐
 
 #### 장 시간 연장 `GET·PUT /stocks/market-hours`
 
-`PUT /stocks/market-hours` `{"extended": true}`로 장 시간을 04:00~23:59로 늘리고, `false`로 정규장(`vstock.bot.market`)으로 되돌린다. 응답은 `{extended, openTime, closeTime}`이다. 조회는 누구나, 변경은 로그인한 회원이면 누구나 할 수 있다(관리자 권한이 아직 없다).
+`PUT /stocks/market-hours` `{"extended": true}`로 장 시간을 00:00~23:59(사실상 24시간)로 늘리고, `false`로 정규장(`vstock.bot.market`)으로 되돌린다. 응답은 `{extended, openTime, closeTime}`이다. 조회는 누구나, 변경은 로그인한 회원이면 누구나 할 수 있다(관리자 권한이 아직 없다).
 
 - 재시작 없이 1초 안에 반영된다. 정규장 시간 밖에서 켜면 바로 개장하고, 끄면 바로 폐장한다(기준가·일별 자산도 그때 저장된다).
 - `market_hours_settings`에 저장해 재시작해도 유지된다. 설정을 읽지 못하면 정규장으로 운영한다.
