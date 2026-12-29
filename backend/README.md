@@ -386,7 +386,18 @@ com.example.vstock
 - 이벤트 이름은 `orders:{userId}`, 데이터는 주문 목록(`GET /users/me/orders`)의 항목과 같은 형태다. 접수·체결(부분체결 포함)·취소·거절·엔진 동기화로 주문이 바뀔 때마다 온다.
 - 변경은 커밋 뒤에 모아 `vstock.stream.order-flush-millis`(기본 200ms)마다 보낸다. 같은 주문이 그 사이 여러 번 바뀌면 마지막 상태만 간다.
 - 티켓이 일회용이라 브라우저 자동 재연결은 `401`로 실패한다. 끊기면 연결을 닫고 새 티켓을 받아 다시 연결한 뒤, 놓친 변경은 주문 목록 API로 다시 받는다.
-- `topics`로는 `orders:` 토픽을 구독할 수 없다. 티켓은 서버 메모리에만 있어 서버가 여러 대가 되면 공유 저장소가 필요하다.
+- `topics`로는 `orders:`·`notifications:` 토픽을 구독할 수 없다. 티켓은 서버 메모리에만 있어 서버가 여러 대가 되면 공유 저장소가 필요하다.
+- 같은 연결로 내 알림(`notifications:{userId}`)도 온다. 아래 알림 API 참고.
+
+### 알림 API
+
+뉴스가 공개되거나 내 주문이 체결되면 알림을 `notifications` 테이블에 저장하고, 주문 알림 스트림에 `notifications:{userId}` 이벤트로 바로 보낸다.
+
+- 뉴스: 예정된 사건이 공개되면(매분 상태 전이) 모든 회원에게 `{type: NEWS, title: "새 뉴스 · 기술 변화 · IT", message: 뉴스 제목, targetId: eventId}`.
+- 체결: 커밋된 체결의 회원 쪽 주문마다 `{type: TRADE, title: "브이스톡 매수 체결", message: "10주 · 10,780원", targetId: 내 orderId, stockId}`. 부분체결도 체결 1건마다 온다. 봇끼리 체결은 알리지 않는다.
+- `GET /users/me/notifications` (Bearer) → `{notifications: [{notificationId, type, title, message, targetId, stockId, createdAt}], unreadCount}`. 최근 20개(최신순), `unreadCount`는 남은 전체 수.
+- `DELETE /users/me/notifications?upTo={notificationId}` (Bearer) → `204`. 읽은 목록의 가장 큰 ID까지 지운다. 읽는 사이에 온 알림은 남는다. `upTo`가 없으면 모두 지운다.
+- 알림을 만들다 실패해도 뉴스 공개와 체결 정산에는 영향이 없다(로그만 남김). 끊긴 동안 온 알림은 다시 연결할 때 목록 API로 받는다.
 
 ## 사건·뉴스 API
 

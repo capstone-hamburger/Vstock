@@ -78,5 +78,7 @@ class OrderStreamControllerTest {
     void 일반_스트림으로는_주문_토픽을_구독할_수_없다() throws Exception {
         mockMvc.perform(get("/stream").param("topics", "orders:" + user.getUserId()))
                 .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/stream").param("topics", "notifications:" + user.getUserId()))
+                .andExpect(status().isBadRequest());
     }
 }

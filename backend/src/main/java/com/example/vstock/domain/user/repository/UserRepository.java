@@ -12,6 +12,10 @@ import org.springframework.data.repository.query.Param;
 
 public interface UserRepository extends JpaRepository<User, Long> {
 
+    /** 모든 회원 ID. 전체 알림을 보낼 때 쓴다. */
+    @Query("select u.userId from User u")
+    List<Long> findAllUserIds();
+
     Optional<User> findByEmail(String email);
 
     boolean existsByEmail(String email);

@@ -22,6 +22,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /**
  * 내 주문 알림 스트림. 티켓을 받고({@code POST /users/me/stream-tickets}, Bearer 필요) 그 티켓으로 연결한다
  * ({@code GET /stream?ticket=}). 이벤트 이름은 {@code orders:{userId}}이고 데이터는 주문 목록 항목과 같다.
+ * 같은 연결로 내 알림({@code notifications:{userId}}, 데이터는 알림 목록 항목)도 받는다.
  */
 @RestController
 @RequiredArgsConstructor
@@ -45,6 +46,6 @@ public class OrderStreamController {
         Long userId = ticketService.consume(ticket)
                 .filter(userRepository::existsById)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "유효하지 않은 스트림 티켓입니다."));
-        return hub.connect(Set.of(StreamTopic.userOrders(userId)));
+        return hub.connect(Set.of(StreamTopic.userOrders(userId), StreamTopic.userNotifications(userId)));
     }
 }

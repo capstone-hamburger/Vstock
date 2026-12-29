@@ -2,6 +2,8 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createApiClient, createStorageTokenStore, sessionChanged} from './api/client.mjs';
 import {createVstockApi, liveAccount, toOrder} from './api/vstock.mjs';
 import {createMarketStream, createOrderStream} from './api/stream.mjs';
+import NotificationBell from './components/NotificationBell.jsx';
+import {addNotification, clearUpTo, emptyNotifications, toNotification} from './lib/notifications.mjs';
 import {useAccount, useCandles, useEquityHistory, useOrderBook, useOrderFeed, useOrderPolling, useStocks, useChartNews} from './hooks.js';
 import {Emblem, Empty, Icon, Modal} from './components/common.jsx';
 import MarketHoursToggle from './components/MarketHoursToggle.jsx';
@@ -116,6 +118,17 @@ function Market({session, onSessionLost, onLogout}) {
   const ordersReady = openFeed.status !== 'unavailable' && allFeed.status !== 'unavailable';
   // 내 주문 알림 스트림. 연결된 동안은 받은 주문을 바로 반영하고, 끊긴 동안만 아래 재조회(폴링)로 버틴다.
   const [orderStreamReady, setOrderStreamReady] = useState(false);
+  // 상단 알림. 연결될 때마다 목록을 다시 받고, 연결된 동안은 SSE로 받은 알림을 더한다.
+  const [notifications, setNotifications] = useState(emptyNotifications);
+  const loadNotifications = useCallback(() => {
+    api.fetchNotifications(session)
+      .then(next => { if (isCurrentSession(session)) setNotifications(next); })
+      .catch(failure => { if (failure?.status === 401 || failure?.code === 'USER_MISMATCH') sessionLost(failure); });
+  }, [session]);
+  const readNotifications = useCallback(upTo => {
+    setNotifications(current => clearUpTo(current, upTo));
+    api.clearNotifications(upTo, session).catch(() => loadNotifications());
+  }, [session, loadNotifications]);
   const orderEvents = useRef(null);
   orderEvents.current = {
     order: response => {
@@ -125,7 +138,11 @@ function Market({session, onSessionLost, onLogout}) {
       setLocalOrders(current => current.some(o => o.id === order.id) ? upsertOrder(current, order) : current);
       refreshAccount();
     },
-    connect: () => { refreshOrders({force: true}); refreshAccount(); },
+    notification: response => {
+      if (!isCurrentSession(session)) return;
+      setNotifications(current => addNotification(current, toNotification(response)));
+    },
+    connect: () => { refreshOrders({force: true}); refreshAccount(); loadNotifications(); },
     lost: sessionLost,
   };
   useEffect(() => {
@@ -133,6 +150,7 @@ function Market({session, onSessionLost, onLogout}) {
       userId: session.userId,
       fetchTicket: () => api.createStreamTicket(session),
       onOrder: response => orderEvents.current.order(response),
+      onNotification: response => orderEvents.current.notification(response),
       onConnect: () => orderEvents.current.connect(),
       onAuthError: failure => orderEvents.current.lost(failure),
       onStatus: setOrderStreamReady,
@@ -215,7 +233,7 @@ function Market({session, onSessionLost, onLogout}) {
         orders={localOrders} history={history} onOrder={order => setModal({type: 'order', order})} onCancel={order => setModal({type: 'cancel', order})}
         onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady} account={account}
         news={chartNews} newsLoaders={newsLoaders}/>}
-      {page === 'portfolio' && <Portfolio stocks={stocks} account={account} accountError={accountState.error} equity={equity} orders={localOrders} history={history} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
+      {page === 'portfolio' && <Portfolio stocks={stocks} account={account} accountError={accountState.error} equity={equity} onSelect={select}/>}
       {page === 'competitions' && <Competitions loaders={competitionLoaders}/>}
       {page === 'news' && <News loaders={newsLoaders} onExchange={() => navigate('exchange')}/>}
     </>;
@@ -235,6 +253,7 @@ function Market({session, onSessionLost, onLogout}) {
           <div className="top-actions">
             <span className="market-status"><i/>{clock.date.replaceAll('-', '.')} · {clock.time}<span className="status-caption">KST</span></span>
             <span className={`stream-status ${streamReady ? 'connected' : 'reconnecting'}`} role="status">{streamReady ? '실시간 연결' : '연결 확인 중'}</span>
+            <NotificationBell state={notifications} onRead={readNotifications}/>
             <span className="top-divider"/>
             <span className="profile-button" title={session.email}><span className="avatar">{session.email.slice(0, 1).toUpperCase()}</span><span>{session.email.split('@')[0]}님</span></span>
             <button className="text-button signout" onClick={() => setModal({type: 'logout'})} disabled={busy}>로그아웃</button>

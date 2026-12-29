@@ -4,6 +4,7 @@ import com.example.vstock.domain.event.entity.DependencyType;
 import com.example.vstock.domain.event.entity.Event;
 import com.example.vstock.domain.event.entity.EventCategory;
 import com.example.vstock.domain.event.entity.EventStatus;
+import com.example.vstock.domain.event.event.NewsPublishedEvent;
 import com.example.vstock.domain.event.llm.EventDraft;
 import com.example.vstock.domain.event.llm.EventLlmResponseValidator;
 import com.example.vstock.domain.event.llm.dto.AnnualEventScheduleRequest;
@@ -13,10 +14,12 @@ import com.example.vstock.domain.stock.entity.Sector;
 import com.example.vstock.global.config.BotProperties;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -31,6 +34,7 @@ public class EventScheduleService {
     private final EventRepository eventRepository;
     private final BotProperties botProperties;
     private final TransactionTemplate transactions;
+    private final ApplicationEventPublisher events;
 
     /**
      * now부터 1년치 사건 일정을 LLM으로 만들어 SCHEDULED로 저장한다. 아직 공개되지 않은 예정 사건이 남아 있으면 만들지 않는다.
@@ -69,13 +73,23 @@ public class EventScheduleService {
 
     /**
      * now 기준으로 사건 상태를 맞춘다. 예정 시각이 된 사건은 공개하고, 끝난 사건은 종료한다.
+     * 새로 공개된 사건은 커밋된 뒤 {@link NewsPublishedEvent}로 알린다(회원 알림).
      *
      * @return 상태가 바뀐 사건 수
      */
     public int updateEventStatuses(LocalDateTime now) {
+        List<NewsPublishedEvent> published = new ArrayList<>();
         Integer changed = transactions.execute(status -> (int) eventRepository.findStatusUpdateCandidates(now).stream()
-                .filter(event -> event.updateStatus(now))
+                .filter(event -> {
+                    boolean scheduled = event.getStatus() == EventStatus.SCHEDULED;
+                    boolean updated = event.updateStatus(now);
+                    if (scheduled && event.getStatus() == EventStatus.PUBLISHED) {
+                        published.add(NewsPublishedEvent.of(event));
+                    }
+                    return updated;
+                })
                 .count());
+        published.forEach(events::publishEvent);
         if (changed != null && changed > 0) {
             log.info("사건 상태 {}건 변경", changed);
         }
