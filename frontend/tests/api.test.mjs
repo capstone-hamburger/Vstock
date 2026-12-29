@@ -487,3 +487,17 @@ test('대회 목록과 순위표를 화면 형태로 바꾸고 로그인했으�
   assert.equal(calls[2].headers.Authorization, undefined);
   assert.ok(calls[2].path.includes('cohort=OFFICIAL'));
 });
+
+test('장 시간 연장은 로그인한 회원의 토큰으로 바꾼다', async () => {
+  const extendedHours = {extended: true, openTime: '04:00', closeTime: '23:59'};
+  const {fetcher, calls} = fakeServer({
+    'GET /market-hours': () => ({body: {extended: false, openTime: '09:00', closeTime: '17:00'}}),
+    'PUT /market-hours': () => ({body: extendedHours}),
+  });
+  const api = signedInApi(fetcher);
+  assert.equal((await api.fetchMarketHours()).extended, false);
+  assert.equal(calls[0].headers.Authorization, undefined);
+  assert.deepEqual(await api.updateMarketHours(true, account), extendedHours);
+  assert.equal(calls[1].headers.Authorization, 'Bearer jwt-1');
+  assert.deepEqual(JSON.parse(calls[1].body), {extended: true});
+});
