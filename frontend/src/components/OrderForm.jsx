@@ -36,10 +36,6 @@ export default function OrderForm({stock, price, setPrice, onOrder, disabled, pr
     <div className="panel-heading"><h2 className="panel-title">주문하기</h2><span className="pill subtle">수수료 0원</span></div>
     <div className="side-toggle">{['buy', 'sell'].map(value => <button key={value} className={side === value ? `active ${value}` : ''} onClick={() => setSide(value)} aria-pressed={side === value}>{value === 'buy' ? '매수' : '매도'}</button>)}</div>
     <form onSubmit={event => { event.preventDefault(); snapPrice(); if (!disabled && valid) onOrder(order); }}>
-      <div className="order-type-tabs">
-        <button type="button" className="active">지정가</button>
-        <button type="button" disabled title="서버가 시장가 주문을 아직 지원하지 않아요.">시장가 · 준비 중</button>
-      </div>
       <label className="form-field"><span className="label-row">주문 가격 <span>{limits ? `${fmt(limits.lower)}~${fmt(limits.upper)}원 · ` : ''}호가 {fmt(TICK_SIZE)}원</span></span><div className="input-shell"><input type="number" min={TICK_SIZE} step={TICK_SIZE} required value={price} onChange={event => { setAdjusted(null); setPrice(event.target.value); }} onBlur={snapPrice} aria-label="주문 가격"/><span>원</span><div className="stepper"><button type="button" onClick={() => step(1)} aria-label="가격 올리기">+</button><button type="button" onClick={() => step(-1)} aria-label="가격 내리기">−</button></div></div>{adjusted && <small className="price-adjusted" role="status">{adjusted.reason === 'upper' ? `오늘 상한가는 ${fmt(adjusted.to)}원이라 상한가로 맞췄어요`
         : adjusted.reason === 'lower' ? `오늘 하한가는 ${fmt(adjusted.to)}원이라 하한가로 맞췄어요`
         : `호가 단위에 맞춰 ${fmt(adjusted.from)}원 → ${fmt(adjusted.to)}원으로 바꿨어요`}</small>}</label>

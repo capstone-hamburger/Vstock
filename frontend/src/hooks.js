@@ -2,6 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {dailyStats, toOrderBook} from './api/vstock.mjs';
 import {epochToServerTime, mergeCandle, seriesFromResponse} from './lib/chart.mjs';
 import {createOrderFeed, initialFeedState, ORDER_IDLE_REFRESH_MS} from './lib/order-feed.mjs';
+import {favoritesKey, readFavorites, toggleFavorite, writeFavorites} from './lib/favorites.mjs';
 
 /** 스트림이 다시 연결될 때마다 바뀌는 값. 끊긴 동안 놓친 변경을 REST로 다시 받는 데 쓴다. */
 export function useReconnectKey(stream) {
@@ -251,4 +252,28 @@ export function useOrderPolling(stream, stockIds, refresh, {enabled = true, idle
     }));
     return () => stops.forEach(stop => stop());
   }, [stream, ids]);
+}
+
+const browserStorage = (() => { try { return window.localStorage; } catch { return null; } })();
+
+/**
+ * 회원별 관심 종목(이 브라우저에만 저장). 다른 탭에서 바꾸면 storage 이벤트로 따라간다.
+ * @returns {[number[], (stockId: number) => void]}
+ */
+export function useFavorites(userId, storage = browserStorage) {
+  const [favorites, setFavorites] = useState(() => readFavorites(storage, userId));
+  useEffect(() => {
+    setFavorites(readFavorites(storage, userId));
+    const onStorage = event => { if (event.key === null || event.key === favoritesKey(userId)) setFavorites(readFavorites(storage, userId)); };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [storage, userId]);
+  const toggle = useCallback(stockId => {
+    setFavorites(current => {
+      const next = toggleFavorite(current, stockId);
+      writeFavorites(storage, userId, next);
+      return next;
+    });
+  }, [storage, userId]);
+  return [favorites, toggle];
 }
