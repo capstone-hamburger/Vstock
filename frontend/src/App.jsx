@@ -211,7 +211,7 @@ function Market({session, onSessionLost, onLogout}) {
     : !stocks ? <section className="panel"><Empty title="시장 데이터를 불러오고 있어요."/></section>
     : !stocks.length ? <section className="panel"><Empty title="등록된 종목이 없어요."/></section>
     : <>
-      {page === 'exchange' && stock && <Exchange stocks={stocks} stockId={stockId} onSelect={select} chart={chart} period={period} setPeriod={setPeriod} book={orderBook.book} bookError={orderBook.error}
+      {page === 'exchange' && stock && <Exchange userId={session.userId} stocks={stocks} stockId={stockId} onSelect={select} chart={chart} period={period} setPeriod={setPeriod} book={orderBook.book} bookError={orderBook.error}
         orders={localOrders} history={history} onOrder={order => setModal({type: 'order', order})} onCancel={order => setModal({type: 'cancel', order})}
         onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady} account={account}
         news={chartNews} newsLoaders={newsLoaders}/>}
