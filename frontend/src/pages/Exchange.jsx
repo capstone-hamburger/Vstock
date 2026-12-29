@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {Emblem, Icon} from '../components/common.jsx';
 import CandleChart from '../components/CandleChart.jsx';
+import NewsDialog from '../components/NewsDialog.jsx';
 import OrderBook from '../components/OrderBook.jsx';
 import OrderForm from '../components/OrderForm.jsx';
 import Orders from '../components/Orders.jsx';
@@ -16,10 +17,10 @@ function readFavorites() {
  * 거래 화면: 종목 선택 · 차트 · 호가창 · 주문 입력 · 주문 내역.
  * chart = {candles, loading, error}는 부모가 서버(또는 발표용 데이터)에서 받아 넘긴다.
  */
-export default function Exchange({stocks, stockId, onSelect, chart, period, setPeriod, book, bookError = '', orders, history, onOrder, onCancel, onCompany, disabled, orderPending, account, streamReady, presentation = false}) {
+export default function Exchange({stocks, stockId, onSelect, chart, period, setPeriod, book, bookError = '', orders, history, onOrder, onCancel, onCompany, disabled, orderPending, account, streamReady, presentation = false, news = [], newsLoaders = null}) {
   const stock = stocks.find(s => s.id === stockId) || stocks[0];
   const [search, setSearch] = useState(''), [filter, setFilter] = useState('all'), [sector, setSector] = useState('all'), [favorites, setFavorites] = useState(readFavorites);
-  const [showMA, setShowMA] = useState(true), [price, setPrice] = useState(stock.price);
+  const [showMA, setShowMA] = useState(true), [price, setPrice] = useState(stock.price), [openedNews, setOpenedNews] = useState(null);
   useEffect(() => { setPrice(stock.price); }, [stock.id]);
   const visible = stocks.filter(s => (filter === 'all' || favorites.includes(s.id)) && (sector === 'all' || sector === s.sector) && `${s.name} ${s.symbol || ''} ${s.sector}`.toLowerCase().includes(search.toLowerCase()));
   const last = chart.candles.at(-1);
@@ -61,7 +62,9 @@ export default function Exchange({stocks, stockId, onSelect, chart, period, setP
           <span>{chartDate ? `차트 기준 ${chartDate.replaceAll('-', '.')} · ${chartDate === today || presentation ? '최근' : '이전 거래일'}` : '체결 기록 없음'}</span>
           <span>{presentation ? '발표용 가상 데이터' : streamReady ? '실시간 연결됨' : '실시간 연결 확인 중'}{last && !presentation ? ` · 마지막 봉 ${chartTime(last, period, true)}` : ''}</span>
         </div>
-        <CandleChart stock={stock} candles={chart.candles} period={period} showMA={showMA} loading={chart.loading} error={chart.error}/>
+        <CandleChart stock={stock} candles={chart.candles} period={period} showMA={showMA} loading={chart.loading} error={chart.error}
+          news={news} onNews={newsLoaders ? setOpenedNews : undefined}/>
+        {openedNews && newsLoaders && <NewsDialog news={openedNews} loaders={newsLoaders} onClose={() => setOpenedNews(null)}/>}
         <div className="instrument-stats">
           <span>전일 종가<b>{fmt(stock.previousClose)}</b></span>
           <span>당일 고가<b className={stock.session.traded ? 'up' : 'muted'}>{stock.session.high === null ? '—' : fmt(stock.session.high)}</b></span>

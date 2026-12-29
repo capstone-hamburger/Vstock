@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {dailyStats, toOrderBook} from './api/vstock.mjs';
-import {mergeCandle, seriesFromResponse} from './lib/chart.mjs';
+import {epochToServerTime, mergeCandle, seriesFromResponse} from './lib/chart.mjs';
 import {createOrderFeed, initialFeedState, ORDER_IDLE_REFRESH_MS} from './lib/order-feed.mjs';
 
 /** 스트림이 다시 연결될 때마다 바뀌는 값. 끊긴 동안 놓친 변경을 REST로 다시 받는 데 쓴다. */
@@ -79,6 +79,30 @@ export function useCandles(api, stream, stockId, period) {
     return () => { active = false; stop?.(); };
   }, [api, stream, stockId, period, reconnect]);
   return chart;
+}
+
+export const CHART_NEWS_REFRESH_MS = 5 * 60 * 1000;
+export const CHART_NEWS_LIMIT = 100; // 서버 최대
+
+/**
+ * 차트에 표시할 뉴스. 차트 첫 봉 이후 공개된 뉴스 중 그 종목 섹터와 시장 전체 뉴스만 고른다.
+ * 뉴스는 장이 열릴 때 공개되므로 5분마다 다시 받는다. 보조 정보라 실패해도 차트는 그대로 두고 빈 목록으로 본다.
+ * loadNews는 api.fetchNews, fromEpoch는 차트 첫 봉의 time(epoch 초).
+ */
+export function useChartNews(loadNews, sectorCode, fromEpoch) {
+  const [news, setNews] = useState([]);
+  useEffect(() => {
+    setNews([]);
+    if (!loadNews || !sectorCode || !Number.isSafeInteger(fromEpoch)) return;
+    let active = true;
+    const load = () => loadNews({from: epochToServerTime(fromEpoch), size: CHART_NEWS_LIMIT})
+      .then(result => { if (active) setNews(result.items.filter(item => item.sectorCode === null || item.sectorCode === sectorCode)); })
+      .catch(() => { /* 뉴스 없이 차트만 보여 준다 */ });
+    load();
+    const timer = setInterval(load, CHART_NEWS_REFRESH_MS);
+    return () => { active = false; clearInterval(timer); };
+  }, [loadNews, sectorCode, fromEpoch]);
+  return news;
 }
 
 /**
