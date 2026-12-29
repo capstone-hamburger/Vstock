@@ -511,7 +511,8 @@ class MarketSessionTest {
                 new BotProperties.Market(LocalTime.of(9, 0), LocalTime.of(17, 0), 10, new BigDecimal("0.30")),
                 new BotProperties.Holding(100_000, null), 0.70, 5, bands, parameters,
                 new BotProperties.MarketSession(false),
-                new BotProperties.MarketLog(false, java.nio.file.Path.of("build/market-log-test")));
+                new BotProperties.MarketLog(false, java.nio.file.Path.of("build/market-log-test")),
+                new BotProperties.FairPrice(0.2, 0.05, 0.05));
     }
 
     /** 테스트에서 시각을 옮길 수 있는 시계 (한국 시간). */

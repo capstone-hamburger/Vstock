@@ -92,6 +92,12 @@ vstock:
       MOMENTUM:
         BUYER: { mid-price: 10000, price-step: 20, rate-per-minute: 3 }
         SELLER: { mid-price: 10000, price-step: 20, rate-per-minute: 3 }
+    # 봇 적정가의 중심(종목 가치, stocks.fair_price). 현재가와 따로 두고 폐장 때 그날 거래량 가중 평균가를 누적 반영한다.
+    # 새 가치 = (1 - smoothing) × 가치 + smoothing × 평균가. 하루 변화와 뉴스로 옮기는 폭은 각각 ±한도 안
+    fair-price:
+      smoothing: 0.2
+      max-daily-change-rate: 0.05
+      max-news-impact-rate: 0.05
     # false면 1초마다 장 시간을 보고 개장·폐장하는 자동 운영을 끈다
     market-session:
       auto-run: true
