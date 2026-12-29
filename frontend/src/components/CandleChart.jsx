@@ -1,7 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Empty} from './common.jsx';
 import {fmt, change} from '../lib/format.mjs';
-import {chartTime, newsMarkers, periodLabel, spansDays} from '../lib/chart.mjs';
+import {chartTime, clusterMarkers, newsMarkers, periodLabel, spansDays} from '../lib/chart.mjs';
 
 /**
  * SVG 캔들 차트. candles는 시간 오름차순, stock.price는 현재가 표시선에 쓴다.
@@ -36,8 +36,8 @@ export default function CandleChart({stock, candles, period, showMA, loading = f
     {data.map((c, i) => { const x = L + (i + .5) * dx, bodyWidth = Math.max(2, Math.min(12, dx * .56)), col = c.close >= c.open ? '#e85848' : '#4b83d7'; return <g key={c.time} opacity={c.finalized === false ? .85 : 1}><line x1={x} x2={x} y1={y(c.high)} y2={y(c.low)} stroke={col} strokeWidth="1.15"/><rect x={x - bodyWidth / 2} y={y(Math.max(c.open, c.close))} width={bodyWidth} height={Math.max(1.2, Math.abs(y(c.open) - y(c.close)))} rx=".6" fill={col}/><rect x={x - bodyWidth / 2} y={H - 22 - c.volume / maxVolume * 28} width={bodyWidth} height={c.volume / maxVolume * 28} fill={col} opacity=".22"/></g>; })}
     {showMA && <polyline points={average} stroke="#eab258" fill="none" strokeWidth="1.4"/>}<line x1={L} x2={W - R} y1={y(stock.price)} y2={y(stock.price)} stroke={color} strokeWidth=".7" strokeDasharray="4 3"/><rect x={W - R + 2} y={y(stock.price) - 10} width="68" height="20" rx="3" fill={color}/><text x={W - R + 36} y={y(stock.price) + 4} textAnchor="middle" fill="white" fontSize="10">{fmt(stock.price)}</text>
     {ticks.map(index => <text key={index} x={L + (index + .5) * dx} y={H - 4} textAnchor={data.length === 1 ? 'middle' : index === 0 ? 'start' : index === data.length - 1 ? 'end' : 'middle'} fontSize="10" fill="#969da9">{chartTime(data[index], period, axis)}</text>)}
-    {markers.map(({index, items}) => { const x = L + (index + .5) * dx; return <g key={`news-${index}`} className="chart-news-marker" role="button" tabIndex={0} aria-label={`뉴스 ${items.length}건: ${items.map(item => item.title).join(', ')}`} onClick={() => openNews(items)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openNews(items); } }}>
-      <line x1={x} x2={x} y1={T - 1} y2={T + height} stroke="#3182f6" strokeOpacity=".35" strokeDasharray="2 3"/>
+    {clusterMarkers(markers, dx).map(({index, indices, items}) => { const x = L + (index + .5) * dx; return <g key={`news-${index}`} className="chart-news-marker" role="button" tabIndex={0} aria-label={`뉴스 ${items.length}건: ${items.map(item => item.title).join(', ')}`} onClick={() => openNews(items)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openNews(items); } }}>
+      {indices.map(i => <line key={i} x1={L + (i + .5) * dx} x2={L + (i + .5) * dx} y1={T - 1} y2={T + height} stroke="#3182f6" strokeOpacity=".35" strokeDasharray="2 3"/>)}
       <circle cx={x} cy={11} r="8" fill="#3182f6"/><text x={x} y={14.5} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="white">{items.length > 1 ? items.length : 'N'}</text>
     </g>; })}
     {candle && <line x1={L + (hover + .5) * dx} x2={L + (hover + .5) * dx} y1={T} y2={H - 16} stroke="#a9b0bb" strokeDasharray="3 3"/>}
