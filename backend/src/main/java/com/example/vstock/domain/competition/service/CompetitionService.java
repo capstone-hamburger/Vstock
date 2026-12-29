@@ -4,7 +4,6 @@ import com.example.vstock.domain.competition.dto.CompetitionResponse;
 import com.example.vstock.domain.competition.dto.FindCompetitionListResponse;
 import com.example.vstock.domain.competition.dto.FindLeaderboardResponse;
 import com.example.vstock.domain.competition.dto.LeaderboardEntryResponse;
-import com.example.vstock.domain.competition.entity.CompetitionCohort;
 import com.example.vstock.domain.competition.entity.CompetitionPeriod;
 import com.example.vstock.domain.user.entity.User;
 import com.example.vstock.domain.user.entity.UserAssetSnapshot;
@@ -58,13 +57,14 @@ public class CompetitionService {
     }
 
     /**
-     * 순위표. cohort 구분의 상위 size명과, 로그인했으면 본인 줄을 돌려준다.
+     * 순위표. 모든 참가자를 한 줄로 세운 상위 size명과, 로그인했으면 본인 줄을 돌려준다.
+     * 대회 도중에 가입한 회원도 따로 나누지 않는다. 가입 때 자산(투자 원금)을 기준으로 수익률을 계산하므로,
+     * 기존 참가자가 모두 손실이면 방금 가입한 회원(0%)이 1등이 된다.
      *
      * @param userId 비로그인이면 null
      */
     @Transactional(readOnly = true)
-    public FindLeaderboardResponse findLeaderboard(String competitionId, CompetitionCohort cohort, Integer size,
-                                                   Long userId) {
+    public FindLeaderboardResponse findLeaderboard(String competitionId, Integer size, Long userId) {
         int limit = size == null ? DEFAULT_SIZE : size;
         if (limit < 1 || limit > MAX_SIZE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "size는 1 이상 " + MAX_SIZE + " 이하여야 합니다.");
@@ -79,27 +79,26 @@ public class CompetitionService {
         List<Standing> standings = standings(users, key.start(), end, ended, today);
 
         List<LeaderboardEntryResponse> rows = new ArrayList<>();
-        Map<CompetitionCohort, Integer> ranks = new HashMap<>();
         LeaderboardEntryResponse me = null;
-        int cohortCount = 0;
+        int rank = 0;
         for (Standing standing : standings) {
-            int rank = ranks.merge(standing.cohort(), 1, Integer::sum);
+            rank++;
             boolean mine = standing.user().getUserId().equals(userId);
             LeaderboardEntryResponse entry = standing.toEntry(rank, mine);
             if (mine) {
                 me = entry;
             }
-            if (standing.cohort() == cohort) {
-                cohortCount++;
-                if (rows.size() < limit) {
-                    rows.add(entry);
-                }
+            if (rows.size() < limit) {
+                rows.add(entry);
             }
         }
-        return new FindLeaderboardResponse(competition, cohort, cohortCount, rows, me);
+        return new FindLeaderboardResponse(competition, rows, me);
     }
 
-    /** 참가자별 자산·수익률을 계산해 순위 순서(구분마다 수익률, 총자산, 가입 순서)로 정렬한다. */
+    /**
+     * 참가자별 자산·수익률을 계산해 순위 순서(수익률, 총자산, 가입 순서)로 정렬한다.
+     * 기준 자산은 대회 시작 전에 가입했으면 시작 직전 폐장 총자산(없으면 원금), 도중에 가입했으면 원금이다.
+     */
     private List<Standing> standings(List<User> users, LocalDate start, LocalDate end, boolean ended, LocalDate today) {
         Map<Long, Long> baseAssets = byUser(snapshotRepository.findLatestBefore(start));
         Map<Long, Long> endAssets = ended ? byUser(snapshotRepository.findLatestUpTo(end)) : Map.of();
@@ -115,17 +114,15 @@ public class CompetitionService {
                 continue;
             }
             Long userId = user.getUserId();
-            CompetitionCohort cohort = joinedOn(user).isBefore(start) ? CompetitionCohort.OFFICIAL : CompetitionCohort.LATE;
-            long baseAsset = cohort == CompetitionCohort.OFFICIAL
+            long baseAsset = joinedOn(user).isBefore(start)
                     ? baseAssets.getOrDefault(userId, user.getInvestment())
                     : user.getInvestment();
             long totalAsset = ended
                     ? endAssets.getOrDefault(userId, baseAsset)
                     : Math.addExact(user.getBalance(), valuations.getOrDefault(userId, 0L));
-            standings.add(new Standing(user, cohort, totalAsset, baseAsset, tradingDays.getOrDefault(userId, 0)));
+            standings.add(new Standing(user, totalAsset, baseAsset, tradingDays.getOrDefault(userId, 0)));
         }
-        standings.sort(Comparator.comparing(Standing::cohort)
-                .thenComparing(Standing::exactRate, Comparator.reverseOrder())
+        standings.sort(Comparator.comparing(Standing::exactRate, Comparator.reverseOrder())
                 .thenComparing(Standing::totalAsset, Comparator.reverseOrder())
                 .thenComparing(standing -> standing.user().getUserId()));
         return standings;
@@ -171,7 +168,7 @@ public class CompetitionService {
 
     record Key(CompetitionPeriod period, LocalDate start) { }
 
-    private record Standing(User user, CompetitionCohort cohort, long totalAsset, long baseAsset, int tradingDays) {
+    private record Standing(User user, long totalAsset, long baseAsset, int tradingDays) {
 
         BigDecimal exactRate() {
             return baseAsset <= 0 ? BigDecimal.ZERO
@@ -180,7 +177,7 @@ public class CompetitionService {
         }
 
         LeaderboardEntryResponse toEntry(int rank, boolean mine) {
-            return new LeaderboardEntryResponse(rank, user.getName(), cohort, totalAsset, baseAsset,
+            return new LeaderboardEntryResponse(rank, user.getName(), totalAsset, baseAsset,
                     UserStockService.rate(totalAsset - baseAsset, baseAsset), tradingDays, mine);
         }
     }
