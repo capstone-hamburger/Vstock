@@ -6,6 +6,7 @@ import com.example.vstock.domain.bot.entity.BotSide;
 import com.example.vstock.domain.bot.entity.Persona;
 import com.example.vstock.domain.bot.repository.BotRepository;
 import com.example.vstock.domain.bot.service.BotOrderService;
+import com.example.vstock.domain.order.service.UserOrderExpiryService;
 import com.example.vstock.domain.bot.service.BotParameterService;
 import com.example.vstock.domain.market.service.MarketHours;
 import com.example.vstock.domain.market.service.MarketHoursService;
@@ -76,6 +77,7 @@ public class MarketSession {
     private final BotRepository botRepository;
     private final BotParameterService botParameterService;
     private final BotOrderService botOrderService;
+    private final UserOrderExpiryService userOrderExpiryService;
     private final BotRunner botRunner;
     private final EngineGateway gateway;
     private final LatestPriceStore latestPriceStore;
@@ -99,6 +101,7 @@ public class MarketSession {
                          BotProperties botProperties,
                          StockRepository stockRepository, BotRepository botRepository,
                          BotParameterService botParameterService, BotOrderService botOrderService,
+                         UserOrderExpiryService userOrderExpiryService,
                          BotRunner botRunner, EngineGateway gateway, LatestPriceStore latestPriceStore,
                          MarketPriceRecovery marketPriceRecovery, MarketLogRecorder marketLogRecorder,
                          PlatformTransactionManager transactionManager,
@@ -111,6 +114,7 @@ public class MarketSession {
         this.botRepository = botRepository;
         this.botParameterService = botParameterService;
         this.botOrderService = botOrderService;
+        this.userOrderExpiryService = userOrderExpiryService;
         this.botRunner = botRunner;
         this.gateway = gateway;
         this.latestPriceStore = latestPriceStore;
@@ -207,6 +211,11 @@ public class MarketSession {
         if (canceled > 0) {
             log.warn("봇 시작 전 남아 있던 봇 미체결 주문 {}건을 취소했습니다.", canceled);
         }
+        // 그날 가격제한폭 밖의 회원 주문은 봇 주문과 만나 범위 밖 가격에 체결될 수 있어 먼저 취소한다(폐장 취소를 못 한 경우)
+        int expired = userOrderExpiryService.cancelOrdersOutsidePriceLimit(stock.getStockId(), stock.getBasePrice());
+        if (expired > 0) {
+            log.warn("봇 시작 전 가격제한폭 밖의 회원 미체결 주문 {}건을 취소했습니다.", expired);
+        }
         waitingForEngine = false;
         botRunner.start(stock, todayBots);
         botsStartedAt = clock.instant();
@@ -247,11 +256,12 @@ public class MarketSession {
         // ① 봇 중지
         botRunner.stop();
 
-        // ② 봇 미체결 주문 취소
+        // ② 봇·회원 미체결 주문 취소. 회원 주문도 그날만 유효하다(실제 증시의 일반 주문과 같다)
         if (gateway.isReady(stockId)) {
             botOrderService.cancelAllOrders(stockId);
+            userOrderExpiryService.cancelAllOrders(stockId);
         } else {
-            log.warn("폐장: 엔진이 연결되지 않아 봇 미체결 주문을 취소하지 못했습니다. 다음 개장 때 정리합니다.");
+            log.warn("폐장: 엔진이 연결되지 않아 미체결 주문을 취소하지 못했습니다. 봇 주문과 가격제한폭 밖의 회원 주문은 다음 개장 때 정리합니다.");
         }
 
         // ③ 종가 → 다음 날 기준가. 종가가 그날 가격제한폭 밖이면(규칙을 벗어난 체결) 범위 끝으로 맞춰 다음 날로 번지지 않게 한다

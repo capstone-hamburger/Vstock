@@ -86,6 +86,9 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
     @Autowired
     private OrderEngineService engineService;
 
+    @Autowired
+    private UserOrderExpiryService userOrderExpiryService;
+
     @MockitoSpyBean
     private OrderSettlementService settlementService;
 
@@ -770,6 +773,41 @@ class OrderEngineIntegrationTest extends EngineIntegrationSupport {
         assertThat(botHolding.getReservedQuantity()).isEqualTo(2);
         assertThat(engine.receivedMessages()).anyMatch(m -> m.contains("\"orderId\":" + botOrderId)
                 && m.contains("\"userId\":" + (1_000_000_000_000_000_000L + bot.getBotId())));
+    }
+
+    @Test
+    void 폐장_때_회원_미체결_주문을_엔진을_거쳐_취소하고_예약을_돌려준다() {
+        long buyer = createUser(100_000L, 0, 0);
+        long seller = createUser(0L, 5, 9_000L);
+        long buyId = buy(buyer, 10, 10_000L).getOrderId();
+        long sellId = sell(seller, 5, 12_000L).getOrderId();
+        // 예약금을 모두 묶어 더 살 수 없다
+        assertThatThrownBy(() -> buy(buyer, 1, 10_000L)).isInstanceOf(ResponseStatusException.class);
+
+        assertThat(userOrderExpiryService.cancelAllOrders(STOCK_ID)).isEqualTo(2);
+
+        assertThat(order(buyId).getStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(order(sellId).getStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(engine.receivedMessages()).filteredOn(m -> m.contains("CANCEL_ORDER")
+                && (m.contains("\"orderId\":" + buyId + ",") || m.contains("\"orderId\":" + sellId + ","))).hasSize(2);
+        // 예약이 풀려 같은 금액·수량으로 다시 주문할 수 있다
+        assertThat(buy(buyer, 10, 10_000L).getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(sell(seller, 5, 12_000L).getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(balance(buyer)).isEqualTo(100_000L);
+    }
+
+    @Test
+    void 봇_시작_전에는_오늘_가격제한폭_밖의_회원_주문만_취소한다() {
+        long buyer = createUser(1_000_000L, 0, 0);
+        long inside = buy(buyer, 1, 11_000L).getOrderId();
+        long outside = buy(buyer, 1, 13_000L).getOrderId();
+
+        // 전날 종가가 9,000원이라 오늘 범위는 6,300~11,700원. 어제 걸린 13,000원 매수는 범위 밖이다
+        assertThat(userOrderExpiryService.cancelOrdersOutsidePriceLimit(STOCK_ID, 9_000L)).isEqualTo(1);
+
+        assertThat(order(outside).getStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(order(inside).getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(userOrderExpiryService.cancelOrdersOutsidePriceLimit(STOCK_ID, 9_000L)).isZero();
     }
 
     @Test

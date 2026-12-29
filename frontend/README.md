@@ -71,7 +71,7 @@ src/
 | 종목 | `GET /stocks/{stockId}` → `{stockId, name, sector, currentPrice}` | 종목 식별자는 숫자 `stockId` |
 | 장 시간 연장 | `GET /stocks/market-hours`, `PUT /stocks/market-hours` `{extended}` → `{extended, openTime, closeTime}` | 거래소 화면 위쪽 버튼. 시장 전체에 적용되고 로그인한 회원이면 누구나 바꿀 수 있다 |
 | 차트 | `GET /stocks/{stockId}/candles?interval=&limit=` | 간격 `1m, 10m, 1h, 1d, 1M`. 화면은 120개 요청(서버 기본 300, 최대 1000) |
-| 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 결과 확인이 필요하면 같은 요청 본문과 `Idempotency-Key`로 재전송. 201 + 주문. 잔고·보유 부족 409. 주문 가격은 입력을 마치면 입력한 금액 이하의 가장 가까운 호가(10원 단위, `TICK_SIZE`)로 맞추고, +/− 버튼은 한 호가씩 움직인다. 그날 상·하한가(기준가 ±30%, `priceLimits`)를 넘으면 상한가·하한가로 맞춘다. 서버도 같은 규칙으로 검사해 범위 밖이면 400 |
+| 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 결과 확인이 필요하면 같은 요청 본문과 `Idempotency-Key`로 재전송. 201 + 주문. 잔고·보유 부족 409. 주문 가격은 입력을 마치면 입력한 금액 이하의 가장 가까운 호가(10원 단위, `TICK_SIZE`)로 맞추고, +/− 버튼은 한 호가씩 움직인다. 그날 상·하한가(기준가 ±30%, `priceLimits`)를 넘으면 상한가·하한가로 맞춘다. 서버도 같은 규칙으로 검사해 범위 밖이면 400. 주문은 그날만 유효해 남은 수량은 폐장 때 서버가 자동 취소한다(주문 알림으로 반영) |
 | 주문 취소 | `DELETE /orders/{orderId}` | 200 + 주문. `CANCELED`만 취소 완료, `PENDING`은 취소 요청 접수 후 확인 중, `COMPLETE`는 이미 체결 완료. 409·503은 서버 메시지 또는 기본 오류 문구 표시 |
 | 내 주문 목록 | `GET /users/me/orders?status=&cursor=&size=` → `{orders, nextCursor}` | 미체결 탭은 `status=PENDING&size=100`, 전체 탭은 `size=20`에 커서 '더보기'. `X-Expected-User-Id`를 함께 보낸다 |
 | 주문별 체결 | `GET /users/me/orders/{orderId}/trades` → `{orderId, trades}` | 주문 행을 펼치면 시각·가격·수량을 보여 준다 |
