@@ -16,10 +16,11 @@ import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -32,7 +33,6 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class NotificationService {
 
     public static final int LIST_SIZE = 20;
@@ -42,7 +42,19 @@ public class NotificationService {
     private final UserRepository userRepository;
     private final StockRepository stockRepository;
     private final SseHub hub;
+    // 체결 알림은 체결 트랜잭션이 커밋된 뒤(AFTER_COMMIT)에 만든다. 이때 기본 전파(REQUIRED)로 저장하면 이미 끝난
+    // 트랜잭션에 합류해 커밋되지 않으므로, 항상 새 트랜잭션으로 저장한다.
     private final TransactionTemplate transactions;
+
+    public NotificationService(NotificationRepository notificationRepository, UserRepository userRepository,
+                               StockRepository stockRepository, SseHub hub, PlatformTransactionManager transactionManager) {
+        this.notificationRepository = notificationRepository;
+        this.userRepository = userRepository;
+        this.stockRepository = stockRepository;
+        this.hub = hub;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
 
     @Transactional(readOnly = true)
     public FindNotificationListResponse findNotifications(Long userId) {
