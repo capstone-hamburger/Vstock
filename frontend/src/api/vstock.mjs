@@ -418,9 +418,15 @@ export function createVstockApi(client) {
     }
   }
 
+  /** GET /market-hours. 적용 중인 장 시간({extended, openTime, closeTime}). */
+  const fetchMarketHours = () => request('/market-hours');
+
+  /** PUT /market-hours. 장 시간 연장을 켜거나 끈다. */
+  const updateMarketHours = (extended, session) => request('/market-hours', {method: 'PUT', json: {extended}, session});
+
   return {
     login, signup, logout, fetchSession, fetchStock, fetchStocks, fetchCompany, fetchOrderBook, fetchCandles,
     createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades, fetchAccount, fetchEquityHistory, createStreamTicket,
-    fetchCompetitions, fetchLeaderboard,
+    fetchCompetitions, fetchLeaderboard, fetchMarketHours, updateMarketHours,
   };
 }

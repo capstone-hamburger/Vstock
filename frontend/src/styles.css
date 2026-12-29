@@ -207,3 +207,5 @@ body:has(.auth-page){padding-bottom:0}.auth-page{min-height:100dvh;background:li
 }
 .equity-range{margin-top:0;padding-bottom:18px}
 .price-adjusted{display:block;margin-top:7px;font-size:11px;color:#3182f6}
+.market-hours b{margin-left:4px;color:#8b95a1}.market-hours.on b{color:#3182f6}.market-hours>span{margin-left:6px;font-size:11px;color:#8b95a1}
+@media(max-width:660px){.market-hours>span{display:none}}

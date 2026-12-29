@@ -4,6 +4,7 @@ import {createVstockApi, liveAccount, toOrder} from './api/vstock.mjs';
 import {createMarketStream, createOrderStream} from './api/stream.mjs';
 import {useAccount, useCandles, useEquityHistory, useOrderBook, useOrderFeed, useOrderPolling, useStocks} from './hooks.js';
 import {Emblem, Empty, Icon, Modal} from './components/common.jsx';
+import MarketHoursToggle from './components/MarketHoursToggle.jsx';
 import Login from './pages/Login.jsx';
 import Exchange from './pages/Exchange.jsx';
 import Portfolio from './pages/Portfolio.jsx';
@@ -36,8 +37,8 @@ function readSession() {
   } catch { return null; }
 }
 
-function Heading({page, onGuide}) {
-  return <div className="page-heading"><div><div className="eyebrow">VSTOCK <span>/ {page === 'exchange' ? 'LIVE EXCHANGE' : 'YOUR MARKET'}</span></div><h1>{pages[page]}</h1><p>{descriptions[page]}</p></div><div className="heading-actions"><button className="button secondary small" onClick={onGuide}><Icon name="spark" size={15}/> 이용 가이드</button></div></div>;
+function Heading({page, onGuide, children}) {
+  return <div className="page-heading"><div><div className="eyebrow">VSTOCK <span>/ {page === 'exchange' ? 'LIVE EXCHANGE' : 'YOUR MARKET'}</span></div><h1>{pages[page]}</h1><p>{descriptions[page]}</p></div><div className="heading-actions">{children}<button className="button secondary small" onClick={onGuide}><Icon name="spark" size={15}/> 이용 가이드</button></div></div>;
 }
 
 function useClock() {
@@ -237,7 +238,9 @@ function Market({session, onSessionLost, onLogout}) {
           </div>
         </header>
         <main id="view" className={`page-frame page-${page}`} tabIndex="-1">
-          <Heading page={page} onGuide={() => setModal({type: 'guide'})}/>
+          <Heading page={page} onGuide={() => setModal({type: 'guide'})}>
+            {page === 'exchange' && <MarketHoursToggle api={api} session={session} notify={notify} onSessionLost={sessionLost}/>}
+          </Heading>
           {pendingOrder && <div className="connection-error">
             <span role="status">처리 결과 확인 중</span>
             <button className="button secondary small" disabled={busy} onClick={() => setModal({type: 'order', order: pendingOrder.order})}>주문 결과 확인</button>
