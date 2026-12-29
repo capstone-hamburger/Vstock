@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createApiClient, createMemoryTokenStore, createStorageTokenStore, TOKEN_KEY} from '../src/api/client.mjs';
-import {createVstockApi, dailyStats, liveAccount, toAccount, toOrder, toStock} from '../src/api/vstock.mjs';
+import {createVstockApi, dailyStats, liveAccount, toAccount, toLeaderboardRow, toOrder, toStock} from '../src/api/vstock.mjs';
+import {direction, pct} from '../src/lib/format.mjs';
 import {cancelResultMessage, loadPendingOrder, savePendingOrder} from '../src/lib/orders.mjs';
 import {createSessionSync, randomId} from '../src/lib/session.mjs';
 
@@ -338,6 +339,37 @@ test('계좌를 실시간 현재가로 다시 평가한다', () => {
   assert.equal(live.returnRate, 2.35);
   assert.equal(liveAccount(base, []).totalAsset, 1000000);
   assert.equal(liveAccount(null), null);
+});
+
+test('미세 손실(-80원 / 1,000만 원)은 실시간 계산과 서버 0 응답 모두 -0.00%로 표시된다', () => {
+  const base = toAccount({balance: 9_990_000, reservedCash: 0, availableCash: 9_990_000, stockValuation: 10_000, totalAsset: 10_000_000,
+    investment: 10_000_000, profit: 0, returnRate: 0}, [{stockId: 1, quantity: 1, reservedQuantity: 0, availableQuantity: 1,
+    averagePrice: 10_000, currentPrice: 10_000, purchaseAmount: 10_000, valuation: 10_000, profit: 0, returnRate: 0}]);
+  const live = liveAccount(base, [{id: 1, price: 9_920}]);
+  assert.equal(live.profit, -80);
+  assert.ok(Object.is(live.returnRate, -0));
+  assert.equal(pct(live.returnRate, live.profit), '-0.00%');
+
+  const fromServer = toAccount({balance: 9_990_000, reservedCash: 0, availableCash: 9_990_000, stockValuation: 9_920, totalAsset: 9_999_920,
+    investment: 10_000_000, profit: -80, returnRate: 0}, [{stockId: 1, quantity: 1, reservedQuantity: 0, availableQuantity: 1,
+    averagePrice: 10_000_000, currentPrice: 9_999_920, purchaseAmount: 10_000_000, valuation: 9_999_920, profit: -80, returnRate: 0}]);
+  assert.ok(Object.is(fromServer.returnRate, -0));
+  assert.equal(pct(fromServer.returnRate), '-0.00%');
+  assert.ok(Object.is(fromServer.holdings[0].returnRate, -0));
+  assert.equal(pct(fromServer.holdings[0].returnRate), '-0.00%');
+
+  assert.ok(Object.is(base.returnRate, 0));
+  assert.equal(pct(base.returnRate, base.profit), '+0.00%');
+
+  const lossRow = toLeaderboardRow({rank: 2, name: '손실', cohort: 'OFFICIAL', totalAsset: 9_999_920, baseAsset: 10_000_000, returnRate: 0, tradingDays: 1, me: false});
+  assert.ok(Object.is(lossRow.returnPct, -0));
+  assert.equal(pct(lossRow.returnPct), '-0.00%');
+  assert.equal(direction(lossRow.returnPct), 'down');
+
+  const flatRow = toLeaderboardRow({rank: 1, name: '본전', cohort: 'OFFICIAL', totalAsset: 10_000_000, baseAsset: 10_000_000, returnRate: 0, tradingDays: 1, me: false});
+  assert.ok(Object.is(flatRow.returnPct, 0));
+  assert.equal(pct(flatRow.returnPct), '+0.00%');
+  assert.equal(direction(flatRow.returnPct), 'up');
 });
 
 test('호가·기업 소개·자산 기록을 받아 화면 형태로 바꾼다', async () => {

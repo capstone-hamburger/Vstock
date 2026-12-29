@@ -81,7 +81,7 @@ function Holdings({account, stocks, onSelect}) {
         <td>{money(item.averagePrice)}</td>
         <td>{money(item.currentPrice)}</td>
         <td>{money(item.valuation)}</td>
-        <td className={direction(item.profit)}>{signed(item.profit)}<small> ({pct(item.returnRate)})</small></td>
+        <td className={direction(item.profit)}>{signed(item.profit)}<small> ({pct(item.returnRate, item.profit)})</small></td>
       </tr>;
     })}</tbody>
   </table></div>;
@@ -97,7 +97,7 @@ export default function Portfolio({stocks, account, accountError, equity, orders
   return <>
     {accountError && !account && <section className="panel"><Empty title="계좌 정보를 불러오지 못했어요.">{accountError}</Empty></section>}
     <div className="balance-grid">
-      <section className="balance-card primary"><span className="card-label">내 총자산 <Icon name="arrow" size={15}/></span><div className="balance-value">{value(account?.totalAsset)}</div><div className="balance-caption">{loading ? <span>계좌 확인 중</span> : <span className={direction(account.profit)}>{signed(account.profit)} ({pct(account.returnRate)})</span>}</div><div className="balance-decoration"/></section>
+      <section className="balance-card primary"><span className="card-label">내 총자산 <Icon name="arrow" size={15}/></span><div className="balance-value">{value(account?.totalAsset)}</div><div className="balance-caption">{loading ? <span>계좌 확인 중</span> : <span className={direction(account.profit)}>{signed(account.profit)} ({pct(account.returnRate, account.profit)})</span>}</div><div className="balance-decoration"/></section>
       <section className="balance-card"><span className="card-label">주문 가능 금액 <span className="metric-icon">₩</span></span><div className="balance-value">{value(account?.availableCash)}</div><div className="balance-caption">예약금 <b>{value(account?.reservedCash)}</b></div></section>
       <section className="balance-card"><span className="card-label">보유 주식 평가액 <Icon name="portfolio" size={17}/></span><div className="balance-value">{value(account?.stockValuation)}</div><div className="balance-caption"><span>{loading ? '보유 종목 확인 중' : `보유 ${account.holdings.length}종목`}</span></div></section>
     </div>

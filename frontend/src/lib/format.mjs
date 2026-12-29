@@ -1,8 +1,18 @@
 export const fmt = value => Math.round(Number(value) || 0).toLocaleString('ko-KR');
 export const money = value => `${fmt(value)}원`;
-export const pct = value => `${value >= 0 ? '+' : ''}${Number(value || 0).toFixed(2)}%`;
+const isNegative = value => value < 0 || Object.is(value, -0);
+const negativeRate = (value, sign) => {
+  const n = Number(value);
+  const finite = Number.isFinite(n) ? n : 0;
+  return isNegative(finite) || (finite === 0 && isNegative(Number(sign)));
+};
+export const pct = (value, sign = value) => {
+  const n = Number(value);
+  const finite = Number.isFinite(n) ? n : 0;
+  return `${negativeRate(finite, sign) ? '-' : '+'}${Math.abs(finite).toFixed(2)}%`;
+};
 export const change = stock => stock.previousClose > 0 ? (stock.price / stock.previousClose - 1) * 100 : 0;
-export const direction = value => value >= 0 ? 'up' : 'down';
+export const direction = (value, sign = value) => negativeRate(value, sign) ? 'down' : 'up';
 
 /** 하루 안의 초(0~86399) → HH:MM:SS. 발표용 데이터의 가상 시계에 쓴다. */
 export const clockTime = value => `${String(Math.floor(value / 3600) % 24).padStart(2, '0')}:${String(Math.floor(value / 60) % 60).padStart(2, '0')}:${String(Math.floor(value) % 60).padStart(2, '0')}`;

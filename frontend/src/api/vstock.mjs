@@ -31,9 +31,14 @@ export function toStock(response) {
 
 const safeInt = value => Number.isSafeInteger(value) ? value : 0;
 const rate = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+const signedRate = (value, profit) => {
+  const r = rate(value);
+  return r === 0 && profit < 0 ? -0 : r;
+};
 
 /** GET /users/me/account + GET /users/me/stocks → 화면용 계좌. 금액은 원, 수익률은 %. */
 export function toAccount(summary, holdings) {
+  const profit = safeInt(summary.profit);
   return {
     balance: safeInt(summary.balance),
     reservedCash: safeInt(summary.reservedCash),
@@ -41,21 +46,24 @@ export function toAccount(summary, holdings) {
     stockValuation: safeInt(summary.stockValuation),
     totalAsset: safeInt(summary.totalAsset),
     investment: safeInt(summary.investment),
-    profit: safeInt(summary.profit),
-    returnRate: rate(summary.returnRate),
-    holdings: holdings.map(item => ({
-      stockId: item.stockId,
-      stockName: item.stockName ?? null,
-      quantity: safeInt(item.quantity),
-      reserved: safeInt(item.reservedQuantity),
-      available: safeInt(item.availableQuantity),
-      averagePrice: safeInt(item.averagePrice),
-      currentPrice: safeInt(item.currentPrice),
-      purchaseAmount: safeInt(item.purchaseAmount),
-      valuation: safeInt(item.valuation),
-      profit: safeInt(item.profit),
-      returnRate: rate(item.returnRate),
-    })),
+    profit,
+    returnRate: signedRate(summary.returnRate, profit),
+    holdings: holdings.map(item => {
+      const itemProfit = safeInt(item.profit);
+      return {
+        stockId: item.stockId,
+        stockName: item.stockName ?? null,
+        quantity: safeInt(item.quantity),
+        reserved: safeInt(item.reservedQuantity),
+        available: safeInt(item.availableQuantity),
+        averagePrice: safeInt(item.averagePrice),
+        currentPrice: safeInt(item.currentPrice),
+        purchaseAmount: safeInt(item.purchaseAmount),
+        valuation: safeInt(item.valuation),
+        profit: itemProfit,
+        returnRate: signedRate(item.returnRate, itemProfit),
+      };
+    }),
   };
 }
 
@@ -80,9 +88,10 @@ export function liveAccount(account, stocks = []) {
 
 /** GET /users/me/equity-history의 하루 → 화면용 기록. */
 export function toEquityPoint(response) {
+  const profit = safeInt(response.profit);
   return {date: response.date, totalAsset: safeInt(response.totalAsset), balance: safeInt(response.balance),
     stockValuation: safeInt(response.stockValuation), investment: safeInt(response.investment),
-    profit: safeInt(response.profit), returnRate: rate(response.returnRate)};
+    profit, returnRate: signedRate(response.returnRate, profit)};
 }
 
 /** GET /competitions의 대회 → 화면용 대회. */
@@ -96,10 +105,11 @@ export function toCompetition(response) {
 
 /** 순위표 한 줄 → 화면용 줄. 발표용 데이터(presentation.mjs)와 같은 형태다. */
 export function toLeaderboardRow(response) {
+  const equity = safeInt(response.totalAsset), baseAsset = safeInt(response.baseAsset);
   return {
     entry: `${response.cohort}-${response.rank}-${response.name}`, rank: safeInt(response.rank), name: response.name ?? '',
-    cohort: response.cohort === 'LATE' ? 'late' : 'official', returnPct: rate(response.returnRate),
-    equity: safeInt(response.totalAsset), baseAsset: safeInt(response.baseAsset), days: safeInt(response.tradingDays),
+    cohort: response.cohort === 'LATE' ? 'late' : 'official', returnPct: signedRate(response.returnRate, equity - baseAsset),
+    equity, baseAsset, days: safeInt(response.tradingDays),
     isUser: response.me === true,
   };
 }
