@@ -16,11 +16,13 @@ import com.example.vstock.domain.event.scheduler.AnnualEventScheduler;
 import com.example.vstock.domain.event.scheduler.DailyReactionScheduler;
 import com.example.vstock.domain.event.service.ActiveEventReaction;
 import com.example.vstock.domain.event.service.EventReactionProvider;
+import com.example.vstock.domain.event.service.EventScheduleService;
 import com.example.vstock.domain.llm.entity.LlmCallLog;
 import com.example.vstock.domain.llm.entity.LlmCallType;
 import com.example.vstock.domain.llm.repository.LlmCallLogRepository;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
@@ -61,6 +63,9 @@ class EventIntegrationTest {
 
     @Autowired
     private EventReactionProvider eventReactionProvider;
+
+    @Autowired
+    private EventScheduleService eventScheduleService;
 
     @BeforeEach
     void clear() {
@@ -126,7 +131,20 @@ class EventIntegrationTest {
     }
 
     @Test
-    void 같은_해에는_연간_일정을_다시_만들지_않는다() {
+    void 연말에_만든_일정이_있으면_다음_해_1월_1일_정기_실행은_건너뛰고_1년이_지나면_다시_만든다() {
+        LocalDateTime now = LocalDateTime.now();
+        assertThat(eventScheduleService.createAnnualSchedule(now)).isEqualTo(8);
+
+        LocalDateTime nextNewYear = LocalDate.of(now.getYear() + 1, 1, 1).atTime(8, 30);
+        assertThat(eventScheduleService.createAnnualSchedule(nextNewYear)).isZero();
+        assertThat(eventRepository.count()).isEqualTo(8);
+
+        assertThat(eventScheduleService.createAnnualSchedule(now.plusYears(1).plusDays(1))).isEqualTo(8);
+        assertThat(eventRepository.count()).isEqualTo(16);
+    }
+
+    @Test
+    void 최근_1년_안에는_연간_일정을_다시_만들지_않는다() {
         assertThat(annualScheduler.run()).isEqualTo(8);
 
         assertThat(annualScheduler.run()).isZero();
