@@ -5,6 +5,7 @@ import com.nimbusds.jose.proc.SecurityContext;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -23,7 +24,7 @@ import org.springframework.security.web.SecurityFilterChain;
 /**
  * JWT(Bearer) 인증 설정. 세션과 CSRF 토큰을 쓰지 않는다.
  *
- * <p>로그인한 회원 본인의 리소스({@code /orders/**}, {@code /users/me/**})만 인증을 요구하고,
+ * <p>로그인한 회원 본인의 리소스({@code /orders/**}, {@code /users/me/**})와 장 시간 변경만 인증을 요구하고,
  * 회원가입·로그인·종목 조회·실시간 스트림 등 나머지는 누구나 호출할 수 있다.
  */
 @Configuration
@@ -43,6 +44,7 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/orders/**", "/users/me", "/users/me/**").hasRole("USER")
+                        .requestMatchers(HttpMethod.PUT, "/market-hours").hasRole("USER")
                         .anyRequest().permitAll())
                 .oauth2ResourceServer(resourceServer -> resourceServer
                         .authenticationEntryPoint(entryPoint)
