@@ -21,24 +21,19 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.support.TransactionCallback;
-import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 
 class NotificationServiceTest {
 
     private final NotificationRepository repository = mock(NotificationRepository.class);
     private final UserRepository userRepository = mock(UserRepository.class);
     private final SseHub hub = mock(SseHub.class);
-    private final TransactionTemplate transactions = mock(TransactionTemplate.class);
     private final NotificationService service = new NotificationService(repository, userRepository,
-            mock(StockRepository.class), hub, transactions);
+            mock(StockRepository.class), hub, mock(PlatformTransactionManager.class));
 
     @Test
-    @SuppressWarnings("unchecked")
     void 저장한_알림을_연결_중인_회원에게만_SSE로_보낸다() {
         when(userRepository.findAllUserIds()).thenReturn(List.of(1L, 2L));
-        when(transactions.execute(any())).thenAnswer(invocation ->
-                ((TransactionCallback<Object>) invocation.getArgument(0)).doInTransaction(null));
         when(repository.saveAll(anyList())).thenAnswer(invocation -> {
             List<Notification> saved = invocation.getArgument(0);
             for (int i = 0; i < saved.size(); i++) {
