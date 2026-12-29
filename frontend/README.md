@@ -33,7 +33,7 @@ npm run build    # dist/ 에 생성
 
 | 이름 | 기본값 | 설명 |
 | --- | --- | --- |
-| `VITE_API_TARGET` | `http://localhost:8080` | 개발 서버가 `/auth`, `/competitions`, `/market-hours`, `/orders`, `/stocks`, `/users`, `/stream`을 넘길 백엔드 주소 |
+| `VITE_API_TARGET` | `http://localhost:8080` | 개발 서버가 `/auth`, `/competitions`, `/orders`, `/stocks`, `/users`, `/stream`을 넘길 백엔드 주소 |
 
 다른 포트의 백엔드를 쓰려면 `VITE_API_TARGET=http://localhost:18080 npm run dev`처럼 지정한다.
 
@@ -69,7 +69,7 @@ src/
 | 내 정보 | `GET /users/me` | 저장된 토큰이 지금 회원의 것인지 확인. 새로고침 후 로그인 복원에 사용 |
 | 로그아웃 | 서버 호출 없음 | 이 회원의 토큰만 지운다. 다른 탭이 다른 계정으로 로그인했으면 그 토큰은 남긴다 |
 | 종목 | `GET /stocks/{stockId}` → `{stockId, name, sector, currentPrice}` | 종목 식별자는 숫자 `stockId` |
-| 장 시간 연장 | `GET /market-hours`, `PUT /market-hours` `{extended}` → `{extended, openTime, closeTime}` | 거래소 화면 위쪽 버튼. 시장 전체에 적용되고 로그인한 회원이면 누구나 바꿀 수 있다 |
+| 장 시간 연장 | `GET /stocks/market-hours`, `PUT /stocks/market-hours` `{extended}` → `{extended, openTime, closeTime}` | 거래소 화면 위쪽 버튼. 시장 전체에 적용되고 로그인한 회원이면 누구나 바꿀 수 있다 |
 | 차트 | `GET /stocks/{stockId}/candles?interval=&limit=` | 간격 `1m, 10m, 1h, 1d, 1M`. 화면은 120개 요청(서버 기본 300, 최대 1000) |
 | 주문 | `POST /orders` `{stockId, type: BUY\|SELL, quantity, price}` | 결과 확인이 필요하면 같은 요청 본문과 `Idempotency-Key`로 재전송. 201 + 주문. 잔고·보유 부족 409. 주문 가격은 입력을 마치면 입력한 금액 이하의 가장 가까운 호가(10원 단위, `TICK_SIZE`)로 맞추고, +/− 버튼은 한 호가씩 움직인다. 그날 상·하한가(기준가 ±30%, `priceLimits`)를 넘으면 상한가·하한가로 맞춘다. 서버도 같은 규칙으로 검사해 범위 밖이면 400 |
 | 주문 취소 | `DELETE /orders/{orderId}` | 200 + 주문. `CANCELED`만 취소 완료, `PENDING`은 취소 요청 접수 후 확인 중, `COMPLETE`는 이미 체결 완료. 409·503은 서버 메시지 또는 기본 오류 문구 표시 |
@@ -90,7 +90,7 @@ src/
 
 ## 배포 (Vercel)
 
-Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 같은 출처의 상대 경로(`/auth`, `/competitions`, `/market-hours`, `/orders`, `/stocks`, `/users`, `/stream`)로 부르므로, `vercel.json`의 rewrites가 이 경로를 운영 백엔드(`http://34.64.200.89`)로 넘긴다. 개발 서버의 Vite 프록시와 같은 역할이다. 백엔드는 HTTP만 열려 있어 HTTPS 페이지에서 직접 부르면 브라우저가 막기 때문에 rewrites를 거친다. 백엔드 주소가 바뀌면 이 파일을 함께 바꾼다.
+Vercel이 `main`에서 `frontend/`를 빌드해 배포한다. 화면은 API를 같은 출처의 상대 경로(`/auth`, `/competitions`, `/orders`, `/stocks`, `/users`, `/stream`)로 부르므로, `vercel.json`의 rewrites가 이 경로를 운영 백엔드(`http://34.64.200.89`)로 넘긴다. 개발 서버의 Vite 프록시와 같은 역할이다. 백엔드는 HTTP만 열려 있어 HTTPS 페이지에서 직접 부르면 브라우저가 막기 때문에 rewrites를 거친다. 백엔드 주소가 바뀌면 이 파일을 함께 바꾼다.
 
 ## 화면별 API
 
