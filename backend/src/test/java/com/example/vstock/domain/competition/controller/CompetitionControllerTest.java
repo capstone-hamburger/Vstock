@@ -79,10 +79,14 @@ class CompetitionControllerTest {
     }
 
     @Test
-    void 전체기간_순위는_시작_직전_자산_대비_실시간_수익률_순이다() throws Exception {
+    void 도중에_가입한_회원도_나누지_않고_모든_참가자를_수익률_한_순위로_세운다() throws Exception {
         mockMvc.perform(get("/competitions/{id}/leaderboard", monthly))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.cohort").value("OFFICIAL"))
+                .andExpect(jsonPath("$.entries.length()").value(3))
+                .andExpect(jsonPath("$.entries[*].name").value(org.hamcrest.Matchers.contains("선두", "새내기", "보합")))
+                .andExpect(jsonPath("$.entries[*].rank").value(org.hamcrest.Matchers.contains(1, 2, 3)))
+                .andExpect(jsonPath("$.entries[0].cohort").doesNotExist())
+                .andExpect(jsonPath("$.cohort").doesNotExist())
                 .andExpect(jsonPath("$.entries[0].name").value("선두"))
                 .andExpect(jsonPath("$.entries[0].rank").value(1))
                 .andExpect(jsonPath("$.entries[0].baseAsset").value(1_000_000))
@@ -90,40 +94,62 @@ class CompetitionControllerTest {
                 .andExpect(jsonPath("$.entries[0].returnRate").value(2.0))
                 .andExpect(jsonPath("$.entries[0].me").value(false))
                 .andExpect(jsonPath("$.entries[?(@.name == '보합')].returnRate").value(0.0))
-                .andExpect(jsonPath("$.entries[?(@.name == '새내기')]").isEmpty())
+                .andExpect(jsonPath("$.entries[?(@.name == '새내기')].baseAsset").value(1_000_000))
                 .andExpect(jsonPath("$.me").doesNotExist());
     }
 
     @Test
-    void 중도_참가는_따로_순위를_매기고_로그인하면_내_줄이_붙는다() throws Exception {
+    void 기존_참가자가_모두_손실이면_방금_가입한_회원이_1등이다() throws Exception {
+        // 선두 900,000 → 700,000: 700,000 + 10주 × 12,000 = 820,000 (-18%), 보합 950,000 (-5%), 새내기는 원금 그대로(0%)
+        em.createNativeQuery("update users set balance = ? where user_id = ?")
+                .setParameter(1, 700_000L).setParameter(2, leader.getUserId()).executeUpdate();
+        em.createNativeQuery("update users set balance = ? where user_id = ?")
+                .setParameter(1, 950_000L).setParameter(2, flat.getUserId()).executeUpdate();
+        em.createNativeQuery("update users set balance = ? where user_id = ?")
+                .setParameter(1, 1_000_000L).setParameter(2, newcomer.getUserId()).executeUpdate();
+        em.flush();
+        em.clear();
+
+        mockMvc.perform(get("/competitions/{id}/leaderboard", monthly))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entries[*].name").value(org.hamcrest.Matchers.contains("새내기", "보합", "선두")))
+                .andExpect(jsonPath("$.entries[0].rank").value(1))
+                .andExpect(jsonPath("$.entries[0].returnRate").value(0.0))
+                .andExpect(jsonPath("$.entries[1].returnRate").value(-5.0))
+                .andExpect(jsonPath("$.entries[2].returnRate").value(-18.0));
+    }
+
+    @Test
+    void 로그인하면_내_줄이_붙는다() throws Exception {
         String token = jwtTokenProvider.createAccessToken(newcomer.getUserId(), newcomer.getEmail()).value();
 
-        mockMvc.perform(get("/competitions/{id}/leaderboard", monthly).param("cohort", "LATE")
+        mockMvc.perform(get("/competitions/{id}/leaderboard", monthly)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.entries[?(@.name == '새내기')].rank").value(1))
+                .andExpect(jsonPath("$.entries[?(@.name == '새내기')].rank").value(2))
                 .andExpect(jsonPath("$.entries[?(@.name == '새내기')].returnRate").value(1.0))
                 .andExpect(jsonPath("$.entries[?(@.name == '새내기')].tradingDays").value(1))
                 .andExpect(jsonPath("$.entries[?(@.name == '새내기')].me").value(true))
                 .andExpect(jsonPath("$.me.name").value("새내기"))
-                .andExpect(jsonPath("$.me.cohort").value("LATE"));
+                .andExpect(jsonPath("$.me.rank").value(2));
     }
 
     @Test
     void 끝난_대회는_종료일까지의_마지막_폐장_기록으로_계산한다() throws Exception {
         LocalDate lastStart = monthStart.minusMonths(1);
         LocalDate lastEnd = monthStart.minusDays(1);
-        // 보합은 지난달 도중에 가입해 지난달 대회에선 중도 참가다. 종료일까지 마지막 기록 1,100,000, 원금 기준 +10%
+        // 보합은 지난달 도중에 가입했다. 종료일까지 마지막 기록 1,100,000, 원금 기준 +10%
         em.persist(new UserAssetSnapshot(flat, lastEnd.minusDays(1), 1_100_000L, 0L, 1_000_000L));
         em.flush();
 
-        mockMvc.perform(get("/competitions/{id}/leaderboard", "MONTHLY-" + lastStart).param("cohort", "LATE"))
+        mockMvc.perform(get("/competitions/{id}/leaderboard", "MONTHLY-" + lastStart))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.competition.status").value("ENDED"))
+                .andExpect(jsonPath("$.entries[*].name").value(org.hamcrest.Matchers.contains("보합", "선두")))
                 .andExpect(jsonPath("$.entries[?(@.name == '보합')].totalAsset").value(1_100_000))
                 .andExpect(jsonPath("$.entries[?(@.name == '보합')].returnRate").value(10.0))
                 .andExpect(jsonPath("$.entries[?(@.name == '새내기')]").isEmpty());
-        // 선두는 지난달 시작 전에 가입(전체기간). 시작 전 기록이 없어 원금 기준, 종료일까지 마지막 기록 1,000,000
+        // 선두는 지난달 시작 전에 가입했다. 시작 전 기록이 없어 원금 기준, 종료일까지 마지막 기록 1,000,000
         mockMvc.perform(get("/competitions/{id}/leaderboard", "MONTHLY-" + lastStart))
                 .andExpect(jsonPath("$.entries[?(@.name == '선두')].totalAsset").value(1_000_000))
                 .andExpect(jsonPath("$.entries[?(@.name == '선두')].returnRate").value(0.0));
@@ -136,7 +162,6 @@ class CompetitionControllerTest {
         mockMvc.perform(get("/competitions/{id}/leaderboard", "WEEKLY-" + monthStart)).andExpect(status().isNotFound());
         mockMvc.perform(get("/competitions/{id}/leaderboard", "nonsense")).andExpect(status().isNotFound());
         mockMvc.perform(get("/competitions/{id}/leaderboard", monthly).param("size", "0")).andExpect(status().isBadRequest());
-        mockMvc.perform(get("/competitions/{id}/leaderboard", monthly).param("cohort", "ALL")).andExpect(status().isBadRequest());
     }
 
     private User user(String name, long balance, LocalDate joined) {

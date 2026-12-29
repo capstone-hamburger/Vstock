@@ -291,11 +291,11 @@ com.example.vstock
 | `YEARLY` (1년) | 1월 1일 | `YEARLY-2026-01-01` |
 
 - `GET /competitions`: 오늘 진행 중인 대회 4개(주기가 짧은 순서). `{competitionId, period, months, label, status, startDate, endDate, participantCount}`
-- `GET /competitions/{competitionId}/leaderboard?cohort=OFFICIAL|LATE&size=50`: `{competition, cohort, cohortCount, entries:[{rank, name, cohort, totalAsset, baseAsset, returnRate, tradingDays, me}], me}`. 끝난 대회도 ID로 조회할 수 있다. 형식이 틀리거나 시작 전인 대회는 `404`, `size`는 1~100.
+- `GET /competitions/{competitionId}/leaderboard?size=50`: `{competition, entries:[{rank, name, totalAsset, baseAsset, returnRate, tradingDays, me}], me}`. 끝난 대회도 ID로 조회할 수 있다. 형식이 틀리거나 시작 전인 대회는 `404`, `size`는 1~100.
 
 계산 규칙:
-- 구분(`cohort`): 대회 시작일 전에 가입했으면 `OFFICIAL`(전체기간), 대회 도중에 가입했으면 `LATE`(중도 참가). 두 구분은 따로 순위를 매기고, 대회가 끝난 뒤 가입한 회원은 참가자가 아니다.
-- 기준 자산(`baseAsset`): `OFFICIAL`은 시작 직전 거래일의 폐장 총자산, 그 기록이 없으면(서비스 첫 기간) 투자 원금. `LATE`는 투자 원금(가입 때 자산).
+- 참가자: 대회가 끝나기 전(마지막 날 포함)에 가입한 모든 회원. 도중에 가입한 회원도 따로 나누지 않고 한 순위로 세운다. 대회가 끝난 뒤 가입한 회원은 참가자가 아니다.
+- 기준 자산(`baseAsset`): 시작 전에 가입했으면 시작 직전 거래일의 폐장 총자산, 그 기록이 없으면(서비스 첫 기간) 투자 원금. 도중에 가입했으면 투자 원금(가입 때 자산). 그래서 기존 참가자가 모두 손실이면 방금 가입한 회원(0%)이 1등이다.
 - 총자산(`totalAsset`): 진행 중이면 현금 + 보유 주식 × 실시간 현재가, 끝났으면 종료일까지의 마지막 폐장 기록.
 - 순위: 수익률 높은 순, 같으면 총자산 큰 순, 같으면 가입 순서. 수익률은 소수 둘째 자리로 반올림해 보여 주지만 순위는 반올림 전 값으로 매긴다.
 - 참여 거래일(`tradingDays`): 대회 기간 안의 폐장 기록 수.
