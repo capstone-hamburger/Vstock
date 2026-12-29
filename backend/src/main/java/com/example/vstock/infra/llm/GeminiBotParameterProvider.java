@@ -46,7 +46,10 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <ul>
  *   <li>API 키가 없으면 설정값({@link FixedBotParameterProvider})을 그대로 제안한다.</li>
- *   <li>LLM에게는 지금 가격에서 주문할 확률을 묻고, 기준 가격(P50)은 봇의 확률식을 거꾸로 풀어 계산한다.</li>
+ *   <li>LLM에게는 적정가에서 주문할 확률을 묻고, 기준 가격(P50)은 봇의 확률식을 거꾸로 풀어 계산한다.</li>
+ *   <li>적정가의 중심은 현재가가 아니라 종목 가치({@code stocks.fair_price})다. 현재가에 묶으면 한 번 튄 체결가가
+ *       다음 날 봇의 정상 가격이 돼 되돌아오지 않는다. 뉴스가 있는 날에는 LLM이 정한 뉴스 영향(%)만큼 중심을 더 옮긴다
+ *       ({@link BotProperties.FairPrice}). 그래서 현재가가 중심에서 멀어지면 반대 주문이 늘어 가격이 돌아온다.</li>
  *   <li>범위를 벗어난 값은 허용 범위로 맞춘다({@link BotLimit}).</li>
  *   <li>호출에 실패했거나 응답에서 빠진 봇, 결론과 확률이 어긋난 봇은 예외를 던져 이전 값을 쓰게 한다
  *       ({@link com.example.vstock.domain.bot.service.BotParameterService}). 이전 값도 없으면 설정값을 제안한다.</li>
@@ -91,9 +94,11 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
         previousParameters = findPreviousParameters();
         List<BotLimit> limits = previousAndFixedLimits();
         long currentPrice = latestPriceStore.findPrice(stock.getStockId()).orElse(stock.getCurrentPrice());
-        String prompt = BotParameterPrompt.build(stock, currentPrice, findDailyCandles(stock), limits,
-                findTodayEvents(stock));
-        proposals = requestProposals(prompt, limits, currentPrice, stock.getBasePrice());
+        long fairPrice = stock.getFairPriceOrBase();
+        List<EventLine> events = findTodayEvents(stock);
+        String prompt = BotParameterPrompt.build(stock, currentPrice, fairPrice, findDailyCandles(stock), limits,
+                events);
+        proposals = requestProposals(prompt, limits, fairPrice, !events.isEmpty(), stock.getBasePrice());
     }
 
     @Override
@@ -115,11 +120,11 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
 
     // 응답을 읽을 수 없거나 일시적인 오류면 다시 보낸다. 끝내 실패하면 빈 결과
     private Map<BotKey, BotParameterProposal> requestProposals(String prompt, List<BotLimit> limits,
-                                                               long currentPrice, long basePrice) {
+                                                               long fairPrice, boolean hasEvents, long basePrice) {
         for (int attempt = 1; attempt <= llmProperties.maxAttempts(); attempt++) {
             try {
                 String answer = geminiClient.generateJson(prompt, BotParameterPrompt.responseSchema());
-                return toProposals(answer, limits, currentPrice, basePrice);
+                return toProposals(answer, limits, fairPrice, hasEvents, basePrice);
             } catch (LlmCallException e) {
                 log.warn("LLM 봇 파라미터 요청 실패 ({}/{}회): {}", attempt, llmProperties.maxAttempts(), e.getMessage());
                 if (!e.isRetryable() || attempt == llmProperties.maxAttempts() || !waitBeforeRetry()) {
@@ -142,10 +147,12 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
     }
 
     private Map<BotKey, BotParameterProposal> toProposals(String answer, List<BotLimit> limits,
-                                                          long currentPrice, long basePrice) {
+                                                          long fairPrice, boolean hasEvents, long basePrice) {
         Map<BotKey, JsonNode> answers = new HashMap<>();
+        JsonNode root;
         try {
-            for (JsonNode bot : mapper.readTree(answer).path("bots")) {
+            root = mapper.readTree(answer);
+            for (JsonNode bot : root.path("bots")) {
                 findKey(bot, limits, answers);
             }
         } catch (JacksonException e) {
@@ -154,6 +161,7 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
         if (answers.isEmpty()) {
             throw new LlmCallException("응답에 봇 값이 없습니다.", true);
         }
+        long anchor = anchorOf(root, fairPrice, hasEvents);
 
         Map<BotKey, BotParameterProposal> result = new HashMap<>();
         for (BotLimit limit : limits) {
@@ -173,7 +181,7 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
             double probability = limit.clampProbability(bot.path("orderProbability").asDouble());
             long step = limit.clampStep(bot.path("priceStep").asDouble());
             double rate = limit.clampRate(bot.path("ratePerMinute").asDouble());
-            long midPrice = midPriceOf(limit.side(), probability, step, currentPrice, basePrice);
+            long midPrice = midPriceOf(limit.side(), probability, step, anchor, basePrice);
             result.put(key, new BotParameterProposal(midPrice, step, rate));
             log.info("LLM 봇 파라미터 {}_{}: 주문 확률 {}% → P50 {}원, step {}, 분당 {}회 | {}", limit.persona(), limit.side(),
                     probability, midPrice, step, rate, bot.path("reason").asString(""));
@@ -195,12 +203,29 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
     }
 
     /**
-     * 현재가에서 주문 확률이 probability가 되는 P50.
-     * 매수 {@code p = 50 + (P50 − C)/step}, 매도 {@code p = 50 + (C − P50)/step}를 P50에 대해 푼 것이다.
+     * 그날 적정가의 중심. 가치에 뉴스 영향(%)을 더한다. 사건이 없는 날이나 값이 없으면 가치 그대로다
+     * (뉴스 없이 LLM이 가치를 옮기면 다시 현재가를 따라가게 된다).
      */
-    private long midPriceOf(BotSide side, double probability, long step, long currentPrice, long basePrice) {
+    private long anchorOf(JsonNode root, long fairPrice, boolean hasEvents) {
+        JsonNode impact = root.path("newsImpactPercent");
+        if (!hasEvents || !impact.isNumber()) {
+            log.info("LLM 봇 파라미터: 적정가 중심 {}원 (뉴스 영향 없음)", fairPrice);
+            return fairPrice;
+        }
+        double percent = botProperties.fairPrice().clampNewsImpactPercent(impact.asDouble());
+        long anchor = botProperties.fairPrice().anchor(fairPrice, percent);
+        log.info("LLM 봇 파라미터: 적정가 중심 {}원 → {}원 (뉴스 영향 {}%) | {}", fairPrice, anchor, percent,
+                root.path("newsReason").asString(""));
+        return anchor;
+    }
+
+    /**
+     * 가격이 중심(anchor)일 때 주문 확률이 probability가 되는 P50.
+     * 매수 {@code p = 50 + (P50 − A)/step}, 매도 {@code p = 50 + (A − P50)/step}를 P50에 대해 푼 것이다.
+     */
+    private long midPriceOf(BotSide side, double probability, long step, long anchor, long basePrice) {
         long distance = Math.round((probability - 50) * step);
-        long midPrice = side == BotSide.BUYER ? currentPrice + distance : currentPrice - distance;
+        long midPrice = side == BotSide.BUYER ? anchor + distance : anchor - distance;
         return Math.clamp(midPrice, marketRules.lowerLimit(basePrice), marketRules.upperLimit(basePrice));
     }
 

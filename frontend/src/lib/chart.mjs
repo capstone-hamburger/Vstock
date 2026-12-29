@@ -111,3 +111,23 @@ export function newsMarkers(candles, news, period) {
   }
   return [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(([index, items]) => ({index, items}));
 }
+
+/**
+ * 화면에서 동그라미가 겹치는 뉴스 표시를 하나로 묶는다. 1분마다 뉴스가 나오면 이웃한 봉의 표시가 겹쳐 읽을 수 없다.
+ * 앞 표시와의 거리(봉 간격 dx × 봉 차이)가 gap보다 가까우면 같은 묶음이다. 묶음은 마지막 봉 자리에 그리고 뉴스 수를 합친다.
+ * @returns {{index: number, indices: number[], items: object[]}[]}
+ */
+export function clusterMarkers(markers, dx, gap = 18) {
+  const clusters = [];
+  for (const marker of markers) {
+    const last = clusters.at(-1);
+    if (last && (marker.index - last.index) * dx < gap) {
+      last.index = marker.index;
+      last.indices.push(marker.index);
+      last.items.push(...marker.items);
+    } else {
+      clusters.push({index: marker.index, indices: [marker.index], items: [...marker.items]});
+    }
+  }
+  return clusters;
+}

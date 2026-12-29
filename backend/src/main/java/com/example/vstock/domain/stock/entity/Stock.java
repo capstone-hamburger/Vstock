@@ -44,6 +44,10 @@ public class Stock extends BaseTimeEntity {
     @Column(nullable = false)
     private Long basePrice;
 
+    // 봇 적정가의 기준값(종목 가치). 현재가와 따로 두고 폐장 때 그날 평균가를 조금씩만 반영한다.
+    // 비어 있으면(이 칼럼이 생기기 전 데이터) 기준가를 쓴다.
+    private Long fairPrice;
+
     // 종목 코드(예: VSTK). 화면 표시용이라 비어 있을 수 있다.
     @Column(unique = true, length = 10)
     private String symbol;
@@ -74,6 +78,19 @@ public class Stock extends BaseTimeEntity {
         }
         this.symbol = symbol;
         this.description = description;
+    }
+
+    /** 봇 적정가의 기준값. 아직 정해지지 않았으면 기준가. */
+    public long getFairPriceOrBase() {
+        return fairPrice != null ? fairPrice : basePrice;
+    }
+
+    /** 폐장 때 새 가치를 저장한다. */
+    public void updateFairPrice(long fairPrice) {
+        if (fairPrice <= 0) {
+            throw new IllegalArgumentException("적정가는 0보다 커야 합니다.");
+        }
+        this.fairPrice = fairPrice;
     }
 
     /** 폐장 때 종가를 다음 날 기준가로 저장한다. */

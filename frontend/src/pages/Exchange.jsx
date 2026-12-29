@@ -7,41 +7,37 @@ import OrderForm from '../components/OrderForm.jsx';
 import Orders from '../components/Orders.jsx';
 import {fmt, pct, change, direction, kst} from '../lib/format.mjs';
 import {chartPeriods, chartTime} from '../lib/chart.mjs';
-
-function readFavorites() {
-  try { const saved = JSON.parse(localStorage.getItem('vstock-favorites')); return Array.isArray(saved) ? saved.filter(Number.isSafeInteger) : []; }
-  catch { return []; }
-}
+import {favoriteStocks} from '../lib/favorites.mjs';
+import {useFavorites} from '../hooks.js';
 
 /**
  * 거래 화면: 종목 선택 · 차트 · 호가창 · 주문 입력 · 주문 내역.
  * chart = {candles, loading, error}는 부모가 서버(또는 발표용 데이터)에서 받아 넘긴다.
  */
-export default function Exchange({stocks, stockId, onSelect, chart, period, setPeriod, book, bookError = '', orders, history, onOrder, onCancel, onCompany, disabled, orderPending, account, streamReady, presentation = false, news = [], newsLoaders = null}) {
+export default function Exchange({userId, stocks, stockId, onSelect, chart, period, setPeriod, book, bookError = '', orders, history, onOrder, onCancel, onCompany, disabled, orderPending, account, streamReady, presentation = false, news = [], newsLoaders = null}) {
   const stock = stocks.find(s => s.id === stockId) || stocks[0];
-  const [search, setSearch] = useState(''), [filter, setFilter] = useState('all'), [sector, setSector] = useState('all'), [favorites, setFavorites] = useState(readFavorites);
+  const [search, setSearch] = useState(''), [filter, setFilter] = useState('all'), [sector, setSector] = useState('all'), [favorites, toggleFavorite] = useFavorites(userId);
   const [showMA, setShowMA] = useState(true), [price, setPrice] = useState(stock.price), [openedNews, setOpenedNews] = useState(null);
   useEffect(() => { setPrice(stock.price); }, [stock.id]);
-  const visible = stocks.filter(s => (filter === 'all' || favorites.includes(s.id)) && (sector === 'all' || sector === s.sector) && `${s.name} ${s.symbol || ''} ${s.sector}`.toLowerCase().includes(search.toLowerCase()));
+  const favoriteList = favoriteStocks(favorites, stocks);
+  const visible = (filter === 'all' ? stocks : favoriteList).filter(s => (sector === 'all' || sector === s.sector) && `${s.name} ${s.symbol || ''} ${s.sector}`.toLowerCase().includes(search.toLowerCase()));
+  const emptyLabel = filter === 'favorites' && !favoriteList.length ? '관심 종목 없음 · 종목 이름 옆 ☆을 눌러 추가' : '검색 결과 없음';
+  const isFavorite = favorites.includes(stock.id);
   const last = chart.candles.at(-1);
   const chartDate = last ? kst(last.time * 1000).date : null, today = kst(Date.now()).date;
-  function favorite() {
-    const next = favorites.includes(stock.id) ? favorites.filter(id => id !== stock.id) : [...favorites, stock.id];
-    setFavorites(next); try { localStorage.setItem('vstock-favorites', JSON.stringify(next)); } catch { /* 저장 실패 시 이번 화면에서만 유지 */ }
-  }
   return <>
     <section className="market-picker panel" aria-label="종목 선택">
       <label className="search-box"><Icon name="search" size={16}/><input placeholder="종목명 검색" value={search} onChange={event => setSearch(event.target.value)} aria-label="종목 검색"/></label>
       <div className="watchlist-tabs">
         <button className={filter === 'all' ? 'active' : ''} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>전체</button>
-        <button className={filter === 'favorites' ? 'active' : ''} aria-pressed={filter === 'favorites'} onClick={() => setFilter('favorites')}>관심</button>
+        <button className={filter === 'favorites' ? 'active' : ''} aria-pressed={filter === 'favorites'} onClick={() => setFilter('favorites')}>관심{favoriteList.length ? ` ${favoriteList.length}` : ''}</button>
       </div>
       <select className="market-picker-select" value={sector} onChange={event => setSector(event.target.value)} aria-label="종목 섹터 선택">
         <option value="all">전체 섹터</option>
         {[...new Set(stocks.map(s => s.sector))].map(value => <option key={value} value={value}>{value}</option>)}
       </select>
       <select className="market-picker-select market-symbol" value={visible.some(s => s.id === stock.id) ? stock.id : ''} onChange={event => onSelect(Number(event.target.value))} aria-label="거래 종목 선택" disabled={!visible.length}>
-        <option value="" disabled>{visible.length ? '종목 선택' : '검색 결과 없음'}</option>
+        <option value="" disabled>{visible.length ? '종목 선택' : emptyLabel}</option>
         {visible.map(s => <option key={s.id} value={s.id}>{s.name}{s.symbol ? ` (${s.symbol})` : ''}</option>)}
       </select>
     </section>
@@ -49,7 +45,7 @@ export default function Exchange({stocks, stockId, onSelect, chart, period, setP
       <section className="chart-panel panel">
         <div className="instrument-heading">
           <div className="instrument-name"><Emblem stock={stock}/><div>
-            <div className="instrument-title"><h2>{stock.name}</h2><button className={`favorite-button ${favorites.includes(stock.id) ? 'active' : ''}`} onClick={favorite} aria-label={favorites.includes(stock.id) ? '관심종목 해제' : '관심종목 추가'} aria-pressed={favorites.includes(stock.id)}><Icon name="star" size={16}/></button></div>
+            <div className="instrument-title"><h2>{stock.name}</h2><button className={`favorite-button ${isFavorite ? 'active' : ''}`} onClick={() => toggleFavorite(stock.id)} aria-label={isFavorite ? '관심종목 해제' : '관심종목 추가'} aria-pressed={isFavorite} title={isFavorite ? '관심종목 해제 (이 브라우저에만 저장)' : '관심종목 추가 (이 브라우저에만 저장)'}><Icon name="star" size={16}/></button></div>
             <span className="stock-meta">{stock.symbol || `종목 ${stock.id}`} <i>·</i> {stock.sector}<button className="text-button company-profile-link" onClick={() => onCompany(stock)} disabled={presentation} aria-label={`${stock.name} 기업 소개`}>기업 소개</button></span>
           </div></div>
           <div className="instrument-price"><strong>{fmt(stock.price)}<small>원</small></strong><span className={direction(change(stock))}>{change(stock) >= 0 ? '▲' : '▼'} {fmt(Math.abs(stock.price - stock.previousClose))} ({pct(change(stock))})</span></div>

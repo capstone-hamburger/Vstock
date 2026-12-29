@@ -26,6 +26,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param parameters           페르소나 × 방향(BUYER/SELLER)별 고정 파라미터. LLM 대신 쓰는 값이다.
  * @param marketSession        자동 장 운영 설정
  * @param marketLog            시장 검증 로그(CSV) 설정
+ * @param fairPrice            봇 적정가의 기준(종목 가치) 갱신 규칙
  */
 @ConfigurationProperties("vstock.bot")
 public record BotProperties(
@@ -36,7 +37,8 @@ public record BotProperties(
         Map<Persona, Long> orderPriceBands,
         Map<Persona, Map<BotSide, FixedParameter>> parameters,
         @DefaultValue MarketSession marketSession,
-        @DefaultValue MarketLog marketLog) {
+        @DefaultValue MarketLog marketLog,
+        @DefaultValue FairPrice fairPrice) {
 
     public BotProperties {
         if (!(repeatProbabilityCap > 0 && repeatProbabilityCap < 1)) {
@@ -208,5 +210,53 @@ public record BotProperties(
     public record MarketLog(
             @DefaultValue("true") boolean enabled,
             @DefaultValue("logs/market") Path directory) {
+    }
+
+    /**
+     * 봇 적정가의 기준값(종목 가치, {@code stocks.fair_price}) 갱신 규칙.
+     *
+     * <p>적정가를 현재가에 묶으면 한 번 튄 체결가가 다음 날 봇의 정상 가격이 돼 되돌아오지 않는다. 그래서 가치를 따로 두고
+     * 폐장 때 그날 거래량 가중 평균가를 조금씩만 누적 반영한다: {@code 새 가치 = (1 − smoothing) × 가치 + smoothing × 평균가}.
+     * 뉴스가 있는 날에는 그날 봇 적정가의 중심을 뉴스 영향만큼 더 옮긴다(저장하지 않음).
+     *
+     * @param smoothing          누적 반영 비율 α (0 초과 1 이하). 0.2면 하루에 평균가와의 차이의 20%만 따라간다
+     * @param maxDailyChangeRate 하루 가치 변화 한도 (0.05 = ±5%)
+     * @param maxNewsImpactRate  뉴스로 그날 중심을 옮기는 한도 (0.05 = ±5%)
+     */
+    public record FairPrice(
+            @DefaultValue("0.2") double smoothing,
+            @DefaultValue("0.05") double maxDailyChangeRate,
+            @DefaultValue("0.05") double maxNewsImpactRate) {
+
+        public FairPrice {
+            if (!(smoothing > 0 && smoothing <= 1)) {
+                throw new IllegalArgumentException("vstock.bot.fair-price.smoothing은 0보다 크고 1 이하여야 합니다.");
+            }
+            if (!(maxDailyChangeRate > 0 && maxDailyChangeRate < 1)) {
+                throw new IllegalArgumentException("vstock.bot.fair-price.max-daily-change-rate는 0보다 크고 1보다 작아야 합니다.");
+            }
+            if (!(maxNewsImpactRate >= 0 && maxNewsImpactRate < 1)) {
+                throw new IllegalArgumentException("vstock.bot.fair-price.max-news-impact-rate는 0 이상 1 미만이어야 합니다.");
+            }
+        }
+
+        /** 폐장 때 새 가치. 평균가 쪽으로 smoothing만큼 옮기되 하루 한도 안으로 맞춘다. */
+        public long next(long fairPrice, long averagePrice) {
+            double moved = (1 - smoothing) * fairPrice + smoothing * averagePrice;
+            double low = fairPrice * (1 - maxDailyChangeRate);
+            double high = fairPrice * (1 + maxDailyChangeRate);
+            return Math.max(1, Math.round(Math.clamp(moved, low, high)));
+        }
+
+        /** 뉴스 영향(%)을 한도 안으로 맞춘다. */
+        public double clampNewsImpactPercent(double percent) {
+            double limit = maxNewsImpactRate * 100;
+            return Math.clamp(percent, -limit, limit);
+        }
+
+        /** 그날 봇 적정가의 중심. 가치를 뉴스 영향(%)만큼 옮긴다. */
+        public long anchor(long fairPrice, double newsImpactPercent) {
+            return Math.max(1, Math.round(fairPrice * (1 + clampNewsImpactPercent(newsImpactPercent) / 100)));
+        }
     }
 }
