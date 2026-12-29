@@ -41,6 +41,17 @@ public final class StreamTopic {
         return USER_ORDERS_PREFIX + userId;
     }
 
+    /** {@code notifications:} 토픽의 접두어. 주문 알림처럼 스트림 티켓으로만 연다. */
+    public static final String USER_NOTIFICATIONS_PREFIX = "notifications:";
+
+    /** 회원 본인의 알림(뉴스 공개, 내 주문 체결) 토픽. */
+    public static String userNotifications(Long userId) {
+        if (userId == null || userId <= 0) {
+            throw new IllegalArgumentException("userId은(는) 양수여야 합니다.");
+        }
+        return USER_NOTIFICATIONS_PREFIX + userId;
+    }
+
     /** {@code orderbook:} 토픽의 접두어. */
     public static final String ORDERBOOK_PREFIX = "orderbook:";
 
