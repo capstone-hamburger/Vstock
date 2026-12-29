@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test;
 class MarketHoursServiceTest {
 
     private static final MarketHours REGULAR = new MarketHours(false, LocalTime.of(9, 0), LocalTime.of(17, 0));
-    private static final MarketHours EXTENDED = new MarketHours(true, LocalTime.of(4, 0), LocalTime.of(23, 59));
+    private static final MarketHours EXTENDED = new MarketHours(true, LocalTime.MIDNIGHT, LocalTime.of(23, 59));
 
     private final MarketHoursSettingRepository repository = mock(MarketHoursSettingRepository.class);
     private final MarketHoursService service = new MarketHoursService(repository,
@@ -48,6 +48,18 @@ class MarketHoursServiceTest {
 
         assertThat(service.updateMarketHours(false)).isEqualTo(REGULAR);
         assertThat(service.findMarketHours()).isEqualTo(REGULAR);
+    }
+
+    @Test
+    void 연장하면_자정부터_23시_59분_전까지_열고_1분은_닫아_폐장_처리가_돌게_한다() {
+        MarketHours hours = service.updateMarketHours(true);
+
+        assertThat(hours).isEqualTo(EXTENDED);
+        assertThat(hours.isOpen(LocalTime.MIDNIGHT)).isTrue();
+        assertThat(hours.isOpen(LocalTime.of(17, 0))).isTrue();
+        assertThat(hours.isOpen(LocalTime.of(23, 58, 59))).isTrue();
+        assertThat(hours.isOpen(LocalTime.of(23, 59))).isFalse();
+        assertThat(hours.isOpen(LocalTime.of(23, 59, 59))).isFalse();
     }
 
     @Test

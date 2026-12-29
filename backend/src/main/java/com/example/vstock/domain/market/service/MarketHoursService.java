@@ -9,7 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
- * 장 시간 연장 켜기·끄기. 끄면 설정값({@code vstock.bot.market})의 정규장, 켜면 04:00~23:59로 운영한다.
+ * 장 시간 연장 켜기·끄기. 끄면 설정값({@code vstock.bot.market})의 정규장, 켜면 00:00~23:59로 운영한다(사실상 24시간). 23:59~00:00 1분은 닫아 폐장 처리(다음 날 기준가, 일별 자산 기록)가 돌게 한다.
  *
  * <p>폐장 처리(기준가 저장, 일별 자산 기록)가 날마다 돌아야 하므로 연장해도 자정을 넘기지 않는다.
  *
@@ -20,7 +20,7 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class MarketHoursService {
 
-    static final LocalTime EXTENDED_OPEN_TIME = LocalTime.of(4, 0);
+    static final LocalTime EXTENDED_OPEN_TIME = LocalTime.MIDNIGHT;
     static final LocalTime EXTENDED_CLOSE_TIME = LocalTime.of(23, 59);
 
     private final MarketHoursSettingRepository settingRepository;

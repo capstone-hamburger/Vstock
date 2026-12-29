@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {aggregateCandles, bucketStart, chartTime, mergeCandle, seriesFromResponse} from '../src/lib/chart.mjs';
+import {aggregateCandles, bucketStart, chartTime, epochToServerTime, mergeCandle, newsMarkers, seriesFromResponse, serverTimeToEpoch} from '../src/lib/chart.mjs';
 import {applyPrice} from '../src/hooks.js';
 
 const candle = (time, close, seq, extra = {}) => ({time, open: close, high: close, low: close, close, volume: 1, finalized: false, seq, ...extra});
@@ -37,4 +37,37 @@ test('현재가 메시지로 가격과 당일 고가·저가·거래량을 갱�
   stock = applyPrice(stock, {stockId: 1, price: 98, quantity: 2, executedAt: 1});
   assert.equal(stock.price, 98);
   assert.deepEqual(stock.session, {traded: true, high: 105, low: 98, volume: 5});
+});
+
+test('서버 시각 문자열(KST)과 epoch 초를 서로 바꾼다', () => {
+  const epoch = serverTimeToEpoch('2027-01-04T09:00:00');
+  assert.equal(epoch, Date.UTC(2027, 0, 4, 0, 0, 0) / 1000);
+  assert.equal(serverTimeToEpoch('2027-01-04T09:00'), epoch);
+  assert.equal(epochToServerTime(epoch), '2027-01-04T09:00:00');
+  assert.equal(serverTimeToEpoch('어제'), null);
+  assert.equal(serverTimeToEpoch(null), null);
+});
+
+test('뉴스는 공개 시각이 속한 봉에, 그 봉이 없으면 다음 봉에 붙고 차트 범위 밖이면 빠진다', () => {
+  const at = text => serverTimeToEpoch(`2027-01-04T${text}:00`);
+  const candle = time => ({time, open: 100, high: 100, low: 100, close: 100, volume: 1});
+  const candles = [candle(at('09:00')), candle(at('09:01')), candle(at('09:05'))];
+  const news = [
+    {id: 1, publishedAt: '2027-01-04T09:00:30'},
+    {id: 2, publishedAt: '2027-01-04T09:00:00'},
+    {id: 3, publishedAt: '2027-01-04T09:03:00'}, // 09:03~09:04 체결 없음 → 09:05 봉
+    {id: 4, publishedAt: '2027-01-04T08:59:00'}, // 첫 봉보다 앞
+    {id: 5, publishedAt: '2027-01-04T09:06:00'}, // 마지막 봉보다 뒤
+    {id: 6, publishedAt: 'bad'},
+  ];
+
+  assert.deepEqual(newsMarkers(candles, news, '1m').map(m => [m.index, m.items.map(n => n.id)]), [[0, [2, 1]], [2, [3]]]);
+  assert.deepEqual(newsMarkers([], news, '1m'), []);
+});
+
+test('일봉에서는 같은 날 뉴스가 그날 봉 하나에 모인다', () => {
+  const day = serverTimeToEpoch('2027-01-04T00:00:00');
+  const candles = [{time: day, open: 1, high: 1, low: 1, close: 1, volume: 1}, {time: day + 86400, open: 1, high: 1, low: 1, close: 1, volume: 1}];
+  const markers = newsMarkers(candles, [{id: 1, publishedAt: '2027-01-04T09:00:00'}, {id: 2, publishedAt: '2027-01-04T15:00:00'}, {id: 3, publishedAt: '2027-01-05T09:00:00'}], '1d');
+  assert.deepEqual(markers.map(m => [m.index, m.items.length]), [[0, 2], [1, 1]]);
 });

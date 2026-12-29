@@ -439,10 +439,15 @@ export function createVstockApi(client) {
     }
   }
 
-  /** GET /events. 공개된 뉴스, 최근 공개 순. sector는 'FINANCE' | 'IT' | 'MEDICAL' | null(전체). */
-  async function fetchNews({sector = null, page = 0, size = EVENT_PAGE_SIZE} = {}) {
+  /**
+   * GET /events. 공개된 뉴스, 최근 공개 순. sector는 'FINANCE' | 'IT' | 'MEDICAL' | null(전체).
+   * from·to는 서버 LocalDateTime 문자열(KST)이고 공개 시각 범위다.
+   */
+  async function fetchNews({sector = null, from = null, to = null, page = 0, size = EVENT_PAGE_SIZE} = {}) {
     const query = new URLSearchParams({page: String(page), size: String(size)});
     if (sector) query.set('sector', sector);
+    if (from) query.set('from', from);
+    if (to) query.set('to', to);
     const data = await request(`/events?${query}`);
     if (!data || !Array.isArray(data.events) || !data.events.every(e => Number.isSafeInteger(e?.eventId))) {
       throw new ApiError('뉴스 목록 응답을 읽지 못했어요.');

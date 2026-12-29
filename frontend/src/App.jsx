@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createApiClient, createStorageTokenStore, sessionChanged} from './api/client.mjs';
 import {createVstockApi, liveAccount, toOrder} from './api/vstock.mjs';
 import {createMarketStream, createOrderStream} from './api/stream.mjs';
-import {useAccount, useCandles, useEquityHistory, useOrderBook, useOrderFeed, useOrderPolling, useStocks} from './hooks.js';
+import {useAccount, useCandles, useEquityHistory, useOrderBook, useOrderFeed, useOrderPolling, useStocks, useChartNews} from './hooks.js';
 import {Emblem, Empty, Icon, Modal} from './components/common.jsx';
 import MarketHoursToggle from './components/MarketHoursToggle.jsx';
 import Login from './pages/Login.jsx';
@@ -99,6 +99,7 @@ function Market({session, onSessionLost, onLogout}) {
   const account = useMemo(() => liveAccount(accountState.account, stocks ?? []), [accountState.account, stocks]);
   const equity = useEquityHistory(api, session, 30, {onSessionLost: sessionLost});
   const orderBook = useOrderBook(api, stream, stockId);
+  const chartNews = useChartNews(api.fetchNews, stocks?.find(s => s.id === stockId)?.sectorCode, chart.candles[0]?.time);
   const competitionLoaders = useMemo(() => ({
     fetchCompetitions: () => api.fetchCompetitions(),
     fetchLeaderboard: async (id, cohort) => {
@@ -212,7 +213,8 @@ function Market({session, onSessionLost, onLogout}) {
     : <>
       {page === 'exchange' && stock && <Exchange stocks={stocks} stockId={stockId} onSelect={select} chart={chart} period={period} setPeriod={setPeriod} book={orderBook.book} bookError={orderBook.error}
         orders={localOrders} history={history} onOrder={order => setModal({type: 'order', order})} onCancel={order => setModal({type: 'cancel', order})}
-        onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady} account={account}/>}
+        onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady} account={account}
+        news={chartNews} newsLoaders={newsLoaders}/>}
       {page === 'portfolio' && <Portfolio stocks={stocks} account={account} accountError={accountState.error} equity={equity} orders={localOrders} history={history} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
       {page === 'competitions' && <Competitions loaders={competitionLoaders}/>}
       {page === 'news' && <News loaders={newsLoaders} onExchange={() => navigate('exchange')}/>}

@@ -27,3 +27,6 @@ Thumbs.db
 
 ### Logs ###
 *.log
+
+### 개인 작업용 메모 (커밋하지 않음) ###
+prompt.txt

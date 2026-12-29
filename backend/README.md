@@ -414,7 +414,7 @@ com.example.vstock
 
 | 작업 | 주기 | 처리 |
 | --- | --- | --- |
-| 연간 일정 (`AnnualEventScheduler`) | 매년 1월 1일 08:30, 기동 직후 1회 | 1년치 사건을 `SCHEDULED`로 저장. 비종속(INDEPENDENT)이 절반 이상이어야 한다. 그해 반영한 일정이 있으면 만들지 않는다 |
+| 연간 일정 (`AnnualEventScheduler`) | 매년 1월 1일 08:30, 기동 직후 1회 | 1년치 사건을 `SCHEDULED`로 저장. 비종속(INDEPENDENT)이 절반 이상이어야 한다. 최근 1년 안에 반영한 일정이 있으면 만들지 않는다(연말에 기동해 만든 일정과 1월 1일 실행이 겹치지 않게) |
 | 반응값 (`DailyReactionScheduler`) | 매일 08:55 (개장 직전) | 그날 장 시작에 진행 중인 사건마다 페르소나별 민감도(0~2)·반응 지연(0~240분)을 쌓는다. 그날 값이 있으면 만들지 않는다 |
 | 상태 전이 (`DailyReactionScheduler`) | 매분 | 예정 시각이 된 사건 공개, 끝난 사건 종료 |
 
@@ -547,7 +547,7 @@ OPEN=$(date -v+1M +%H:%M); CLOSE=$(date -v+31M +%H:%M); echo "개장 $OPEN / 폐
 
 #### 장 시간 연장 `GET·PUT /stocks/market-hours`
 
-`PUT /stocks/market-hours` `{"extended": true}`로 장 시간을 04:00~23:59로 늘리고, `false`로 정규장(`vstock.bot.market`)으로 되돌린다. 응답은 `{extended, openTime, closeTime}`이다. 조회는 누구나, 변경은 로그인한 회원이면 누구나 할 수 있다(관리자 권한이 아직 없다).
+`PUT /stocks/market-hours` `{"extended": true}`로 장 시간을 00:00~23:59(사실상 24시간)로 늘리고, `false`로 정규장(`vstock.bot.market`)으로 되돌린다. 응답은 `{extended, openTime, closeTime}`이다. 조회는 누구나, 변경은 로그인한 회원이면 누구나 할 수 있다(관리자 권한이 아직 없다).
 
 - 재시작 없이 1초 안에 반영된다. 정규장 시간 밖에서 켜면 바로 개장하고, 끄면 바로 폐장한다(기준가·일별 자산도 그때 저장된다).
 - `market_hours_settings`에 저장해 재시작해도 유지된다. 설정을 읽지 못하면 정규장으로 운영한다.
