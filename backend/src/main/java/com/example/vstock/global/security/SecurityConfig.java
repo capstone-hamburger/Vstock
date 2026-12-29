@@ -44,7 +44,7 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/orders/**", "/users/me", "/users/me/**").hasRole("USER")
-                        .requestMatchers(HttpMethod.PUT, "/market-hours").hasRole("USER")
+                        .requestMatchers(HttpMethod.PUT, "/stocks/market-hours").hasRole("USER")
                         .anyRequest().permitAll())
                 .oauth2ResourceServer(resourceServer -> resourceServer
                         .authenticationEntryPoint(entryPoint)

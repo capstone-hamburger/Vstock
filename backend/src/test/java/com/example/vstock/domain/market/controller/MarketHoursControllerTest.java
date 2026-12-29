@@ -53,7 +53,7 @@ class MarketHoursControllerTest {
 
     @Test
     void 장_시간은_로그인_없이_조회한다() throws Exception {
-        mockMvc.perform(get("/market-hours"))
+        mockMvc.perform(get("/stocks/market-hours"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.extended").value(false))
                 .andExpect(jsonPath("$.openTime").value("09:00"))
@@ -82,7 +82,7 @@ class MarketHoursControllerTest {
 
     @Test
     void 로그인하지_않으면_바꿀_수_없다() throws Exception {
-        mockMvc.perform(put("/market-hours").contentType(MediaType.APPLICATION_JSON).content("{\"extended\": true}"))
+        mockMvc.perform(put("/stocks/market-hours").contentType(MediaType.APPLICATION_JSON).content("{\"extended\": true}"))
                 .andExpect(status().isUnauthorized());
         assertThat(marketHoursService.findMarketHours().extended()).isFalse();
     }
@@ -93,7 +93,7 @@ class MarketHoursControllerTest {
     }
 
     private org.springframework.test.web.servlet.ResultActions update(String token, String body) throws Exception {
-        return mockMvc.perform(put("/market-hours").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+        return mockMvc.perform(put("/stocks/market-hours").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
