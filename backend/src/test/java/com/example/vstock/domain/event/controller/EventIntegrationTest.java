@@ -131,7 +131,7 @@ class EventIntegrationTest {
     }
 
     @Test
-    void 연말에_만든_일정이_있으면_다음_해_1월_1일_정기_실행은_건너뛰고_1년이_지나면_다시_만든다() {
+    void 연말에_만든_일정이_남아_있으면_다음_해_1월_1일_정기_실행은_건너뛰고_다_지나면_다시_만든다() {
         LocalDateTime now = LocalDateTime.now();
         assertThat(eventScheduleService.createAnnualSchedule(now)).isEqualTo(8);
 
@@ -144,13 +144,30 @@ class EventIntegrationTest {
     }
 
     @Test
-    void 최근_1년_안에는_연간_일정을_다시_만들지_않는다() {
+    void 공개_전_일정이_남아_있으면_연간_일정을_다시_만들지_않는다() {
         assertThat(annualScheduler.run()).isEqualTo(8);
 
         assertThat(annualScheduler.run()).isZero();
         assertThat(eventRepository.count()).isEqualTo(8);
         assertThat(llmCallLogRepository.findAll()).filteredOn(log -> log.getCallType() == LlmCallType.ANNUAL_EVENT_SCHEDULE)
                 .extracting(LlmCallLog::isApplied).containsExactly(true);
+    }
+
+    @Test
+    void 일정을_다_공개했으면_1년이_안_지났어도_새_1년치를_만든다() {
+        LocalDateTime now = LocalDateTime.now();
+        assertThat(eventScheduleService.createAnnualSchedule(now)).isEqualTo(8);
+        // 운영 테스트처럼 예정 시각을 모두 앞당겨 오늘 다 공개했다
+        em.createNativeQuery("update events set scheduled_at = :at").setParameter("at", now.minusMinutes(30))
+                .executeUpdate();
+        em.clear();
+        dailyScheduler.updateStatuses(now);
+        em.flush();
+        em.clear();
+        assertThat(eventRepository.findAll()).noneMatch(e -> e.getStatus() == EventStatus.SCHEDULED);
+
+        assertThat(eventScheduleService.createAnnualSchedule(now.plusMinutes(1))).isEqualTo(8);
+        assertThat(eventRepository.count()).isEqualTo(16);
     }
 
     @Test

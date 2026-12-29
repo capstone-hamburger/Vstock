@@ -3,12 +3,12 @@ package com.example.vstock.domain.event.service;
 import com.example.vstock.domain.event.entity.DependencyType;
 import com.example.vstock.domain.event.entity.Event;
 import com.example.vstock.domain.event.entity.EventCategory;
+import com.example.vstock.domain.event.entity.EventStatus;
 import com.example.vstock.domain.event.llm.EventDraft;
 import com.example.vstock.domain.event.llm.EventLlmResponseValidator;
 import com.example.vstock.domain.event.llm.dto.AnnualEventScheduleRequest;
 import com.example.vstock.domain.event.repository.EventRepository;
 import com.example.vstock.domain.llm.entity.LlmCallType;
-import com.example.vstock.domain.llm.repository.LlmCallLogRepository;
 import com.example.vstock.domain.stock.entity.Sector;
 import com.example.vstock.global.config.BotProperties;
 import java.time.LocalDateTime;
@@ -29,13 +29,16 @@ public class EventScheduleService {
     private final EventLlmCallExecutor llmCallExecutor;
     private final EventLlmResponseValidator validator;
     private final EventRepository eventRepository;
-    private final LlmCallLogRepository llmCallLogRepository;
     private final BotProperties botProperties;
     private final TransactionTemplate transactions;
 
     /**
-     * now부터 1년치 사건 일정을 LLM으로 만들어 SCHEDULED로 저장한다. 최근 1년 안에 반영한 일정이 있으면 만들지 않는다.
-     * 달력 연도로 따지면 연말에 만든 일정(다음 해 연말까지)과 1월 1일 정기 실행이 겹쳐 사건이 두 배가 된다.
+     * now부터 1년치 사건 일정을 LLM으로 만들어 SCHEDULED로 저장한다. 아직 공개되지 않은 예정 사건이 남아 있으면 만들지 않는다.
+     * <ul>
+     *   <li>연말에 만든 일정(다음 해 연말까지)이 남아 있으니 1월 1일 정기 실행과 겹쳐 사건이 두 배가 되지 않는다.</li>
+     *   <li>일정을 다 쓰면(테스트로 공개 시각을 앞당긴 경우 등) 다음 기동이나 정기 실행 때 새 1년치를 만든다.
+     *       "최근 1년 안에 만들었는지"로 막으면 이때 1년 가까이 뉴스가 없다.</li>
+     * </ul>
      * 사건은 그날 장 시작 시각에 공개되도록 맞춘다(봇이 하루치 값을 개장 때 정하기 때문). 이미 지난 시각이면 다음 날로 미룬다.
      *
      * @return 저장한 사건 수. 만들지 않았거나 실패하면 0
@@ -45,8 +48,8 @@ public class EventScheduleService {
             log.info("사건 LLM이 설정되지 않아 연간 일정을 만들지 않습니다.");
             return 0;
         }
-        if (isAnnualScheduleCreatedWithinYear(now)) {
-            log.info("최근 1년 안에 만든 사건 일정이 있어 새로 만들지 않습니다.");
+        if (eventRepository.existsByStatusAndScheduledAtAfter(EventStatus.SCHEDULED, now)) {
+            log.info("아직 공개되지 않은 사건 일정이 남아 있어 새로 만들지 않습니다.");
             return 0;
         }
         LocalTime openTime = botProperties.market().openTime();
@@ -77,12 +80,6 @@ public class EventScheduleService {
             log.info("사건 상태 {}건 변경", changed);
         }
         return changed == null ? 0 : changed;
-    }
-
-    // 기록 시각은 실제 시계라 now보다 조금 늦을 수 있어 끝을 하루 뒤로 둔다
-    private boolean isAnnualScheduleCreatedWithinYear(LocalDateTime now) {
-        return llmCallLogRepository.existsByCallTypeAndAppliedTrueAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
-                LlmCallType.ANNUAL_EVENT_SCHEDULE, now.minusYears(1), now.plusDays(1));
     }
 
     private static EventDraft atMarketOpen(EventDraft draft, LocalDateTime now, LocalTime openTime) {
