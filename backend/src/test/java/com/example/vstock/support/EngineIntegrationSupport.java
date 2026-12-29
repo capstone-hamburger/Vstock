@@ -67,6 +67,8 @@ public abstract class EngineIntegrationSupport {
             em.createNativeQuery("delete from engine_results where stock_id = :id").setParameter("id", stockId())
                     .executeUpdate();
             em.createNativeQuery("delete from orders where stock_id = :id").setParameter("id", stockId()).executeUpdate();
+            em.createNativeQuery("delete from bot_holdings where stock_id = :id").setParameter("id", stockId())
+                    .executeUpdate();
             em.createNativeQuery("delete from user_stocks where stock_id = :id").setParameter("id", stockId())
                     .executeUpdate();
             for (Long userId : userIds) {
