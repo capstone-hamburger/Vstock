@@ -106,6 +106,7 @@ function Market({session, onSessionLost, onLogout}) {
       catch (failure) { if (isSessionLost(failure)) sessionLost(failure); throw failure; }
     },
   }), [session, sessionLost]);
+  const newsLoaders = useMemo(() => ({fetchNews: query => api.fetchNews(query), fetchNewsDetail: id => api.fetchNewsDetail(id)}), []);
   const loadOpen = useCallback(({cursor, size = 100}) => api.fetchMyOrders({status: 'PENDING', cursor, size}, session), [session]);
   const loadAll = useCallback(query => api.fetchMyOrders(query, session), [session]);
   const openFeed = useOrderFeed(loadOpen, {keep: isOpen, onSessionLost: sessionLost});
@@ -214,7 +215,7 @@ function Market({session, onSessionLost, onLogout}) {
         onCompany={s => setModal({type: 'company', stock: s})} disabled={busy} orderPending={Boolean(pendingOrder)} streamReady={streamReady} account={account}/>}
       {page === 'portfolio' && <Portfolio stocks={stocks} account={account} accountError={accountState.error} equity={equity} orders={localOrders} history={history} onSelect={select} onCancel={order => setModal({type: 'cancel', order})} disabled={busy}/>}
       {page === 'competitions' && <Competitions loaders={competitionLoaders}/>}
-      {page === 'news' && <News onExchange={() => navigate('exchange')}/>}
+      {page === 'news' && <News loaders={newsLoaders} onExchange={() => navigate('exchange')}/>}
     </>;
 
   const modalStock = modal?.order && stocks?.find(s => s.id === modal.order.stockId);
