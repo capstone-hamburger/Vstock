@@ -117,12 +117,13 @@ const sessionLostError = error => error?.status === 401 || error?.code === 'USER
  * 티켓은 한 번 쓰면 버려지므로 브라우저 자동 재연결(같은 URL)은 실패한다. 그래서 오류가 나면 바로 닫고 새 티켓으로
  * 다시 연결한다. 연결될 때마다 onConnect를 불러 끊긴 동안 놓친 변경을 목록 API로 다시 받게 한다.
  * 이벤트 이름은 orders:{userId}, 데이터는 GET /users/me/orders의 항목과 같다.
+ * 같은 연결로 내 알림(notifications:{userId}, 데이터는 GET /users/me/notifications의 항목)도 받아 onNotification에 넘긴다.
  *
  * @param fetchTicket () => Promise<string>
  * @param onAuthError 티켓을 받다 401·계정 변경이 나면 부른다. 이때는 다시 시도하지 않는다.
  */
 export function createOrderStream({
-  userId, fetchTicket, onOrder = () => {}, onConnect = () => {}, onStatus = () => {}, onAuthError = () => {},
+  userId, fetchTicket, onOrder = () => {}, onNotification = () => {}, onConnect = () => {}, onStatus = () => {}, onAuthError = () => {},
   url = defaultStreamUrl, EventSourceType = globalThis.EventSource, retryMs = RETRY_MS,
   setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id),
 }) {
@@ -164,6 +165,11 @@ export function createOrderStream({
       let payload;
       try { payload = JSON.parse(event.data); } catch { return; }
       onOrder(payload);
+    });
+    opened.addEventListener(`notifications:${userId}`, event => {
+      let payload;
+      try { payload = JSON.parse(event.data); } catch { return; }
+      onNotification(payload);
     });
     opened.onopen = () => {
       if (source !== opened) return;

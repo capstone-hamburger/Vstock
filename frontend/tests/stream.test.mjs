@@ -178,12 +178,12 @@ test('이미 닫은 연결의 늦은 이벤트는 무시한다', () => {
 function orderStreamSetup({tickets = ['t1', 't2', 't3'], ...options} = {}) {
   FakeEventSource.instances = [];
   const timers = [];
-  const events = {orders: [], connects: 0, statuses: [], authErrors: []};
+  const events = {orders: [], notifications: [], connects: 0, statuses: [], authErrors: []};
   const queue = [...tickets];
   const stream = createOrderStream({
     userId: 7, EventSourceType: FakeEventSource, retryMs: 1000,
     fetchTicket: async () => { const next = queue.shift(); if (next instanceof Error) throw next; return next; },
-    onOrder: order => events.orders.push(order), onConnect: () => events.connects++,
+    onOrder: order => events.orders.push(order), onNotification: item => events.notifications.push(item), onConnect: () => events.connects++,
     onStatus: value => events.statuses.push(value), onAuthError: error => events.authErrors.push(error),
     setTimer: (fn, ms) => { timers.push({fn, ms}); return timers.length; }, clearTimer: () => {},
     ...options,
@@ -204,6 +204,18 @@ test('주문 알림은 티켓을 받아 /stream?ticket=으로 연결하고 내 �
   last().emit('orders:8', {orderId: 4});
   last().emit('orders:7', 'not json');
   assert.deepEqual(events.orders, [{orderId: 3, status: 'CANCELED'}]);
+});
+
+test('같은 연결로 내 알림도 받는다', async () => {
+  const {stream, events, tick, last} = orderStreamSetup();
+  stream.start();
+  await tick();
+  last().open();
+  last().emit('notifications:7', {notificationId: 1, type: 'NEWS'});
+  last().emit('notifications:8', {notificationId: 2, type: 'NEWS'});
+  last().emit('notifications:7', 'not json');
+  assert.deepEqual(events.notifications, [{notificationId: 1, type: 'NEWS'}]);
+  assert.deepEqual(events.orders, []);
 });
 
 test('끊기면 바로 닫고 새 티켓으로 다시 연결하며 다시 연결될 때도 onConnect를 부른다', async () => {

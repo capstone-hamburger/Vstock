@@ -579,3 +579,21 @@ test('뉴스 상세는 본문과 진행 상태를 받고, 형식이 다르면 �
   await assert.rejects(vstock.fetchNewsDetail(3), error => error.status === 404);
   await assert.rejects(vstock.fetchNews(), /뉴스 목록 응답을 읽지 못했어요/);
 });
+
+test('내 알림을 받고 읽은 알림까지 지운다', async () => {
+  const {fetcher, calls} = fakeServer({
+    'GET /users/me/notifications': () => ({body: {notifications: [
+      {notificationId: 9, type: 'NEWS', title: '새 뉴스 · 기술 변화 · IT', message: '브이스톡 신기술', targetId: 70, stockId: null, createdAt: '2026-12-30T10:00:00'},
+      {notificationId: 8, type: 'TRADE', title: '브이스톡 매수 체결', message: '10주 · 10,780원', targetId: 55, stockId: 1, createdAt: '2026-12-30T09:59:00'}],
+      unreadCount: 2}}),
+    'DELETE /users/me/notifications': () => ({status: 204}),
+  });
+  const vstock = signedInApi(fetcher);
+  const list = await vstock.fetchNotifications(account);
+  assert.equal(calls[0].headers.Authorization, 'Bearer jwt-1');
+  assert.deepEqual(list.items.map(item => [item.id, item.type, item.title]), [[9, 'news', '새 뉴스 · 기술 변화 · IT'], [8, 'trade', '브이스톡 매수 체결']]);
+  assert.equal(list.unread, 2);
+  await vstock.clearNotifications(9, account);
+  assert.equal(calls[1].method, 'DELETE');
+  assert.equal(calls[1].path, '/users/me/notifications?upTo=9');
+});

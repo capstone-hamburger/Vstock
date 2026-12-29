@@ -1,5 +1,6 @@
 // Vstock 백엔드 API 호출과 응답 변환. 화면 컴포넌트는 서버 응답 형태를 직접 다루지 않고 여기서 만든 값을 쓴다.
 import {ApiError, orderResultUnknown, sessionChanged} from './client.mjs';
+import {fromList} from '../lib/notifications.mjs';
 
 // 서버가 제공하는 봉 간격(CandleInterval). 분(1m)과 달(1M)을 대소문자로 구분한다.
 export const CANDLE_INTERVALS = ['1m', '10m', '1h', '1d', '1M'];
@@ -361,6 +362,28 @@ export function createVstockApi(client) {
     }
   }
 
+  /** GET /users/me/notifications. 최근 알림 20개(최신순)와 남은 알림 수 → {items, unread}. */
+  async function fetchNotifications(session) {
+    try {
+      const data = await request('/users/me/notifications', {session});
+      if (!data || !Array.isArray(data.notifications)) throw new ApiError('알림 응답을 읽지 못했어요.');
+      return fromList(data);
+    } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      throw error;
+    }
+  }
+
+  /** DELETE /users/me/notifications?upTo=. 읽은 알림(upTo 이하)을 지운다. */
+  async function clearNotifications(upTo, session) {
+    try {
+      await request(`/users/me/notifications?${new URLSearchParams({upTo: String(upTo)})}`, {method: 'DELETE', session});
+    } catch (error) {
+      if (error.code === 'USER_MISMATCH') throw sessionChanged();
+      throw error;
+    }
+  }
+
   /** GET /stocks/{id}/candles. 응답의 candles는 시간 오름차순이고 마지막 봉은 진행 중일 수 있다. */
   async function fetchCandles(stockId, interval, {limit = CHART_LIMIT, before} = {}) {
     if (!CANDLE_INTERVALS.includes(interval)) throw new RangeError(`지원하지 않는 봉 간격입니다: ${interval}`);
@@ -482,5 +505,6 @@ export function createVstockApi(client) {
     login, signup, logout, fetchSession, fetchStock, fetchStocks, fetchCompany, fetchOrderBook, fetchCandles,
     createOrder, cancelOrder, fetchMyOrders, fetchOrderTrades, fetchAccount, fetchEquityHistory, createStreamTicket,
     fetchCompetitions, fetchLeaderboard, fetchMarketHours, updateMarketHours, fetchNews, fetchNewsDetail,
+    fetchNotifications, clearNotifications,
   };
 }
