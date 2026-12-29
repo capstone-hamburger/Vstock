@@ -130,7 +130,7 @@ class GeminiBotParameterProviderTest {
     }
 
     @Test
-    void 현재가에서_LLM이_정한_확률로_주문하도록_P50을_계산한다() {
+    void 적정가에서_LLM이_정한_확률로_주문하도록_P50을_계산한다() {
         when(client.generateJson(anyString(), any())).thenReturn(answer(60, 10, 6));
         GeminiBotParameterProvider provider = provider("key");
 
@@ -146,14 +146,64 @@ class GeminiBotParameterProviderTest {
     }
 
     @Test
-    void 기준가가_아니라_최근_체결가를_현재가로_쓴다() {
-        latestPriceStore.update(1L, 10_500, Instant.now());
+    void 현재가가_튀어도_P50은_현재가가_아니라_적정가를_중심으로_정한다() {
+        // 12/28처럼 체결가가 튀었다. 현재가에 묶으면 봇이 13,000원을 정상 가격으로 받아들인다
+        latestPriceStore.update(1L, 13_000, Instant.now());
         when(client.generateJson(anyString(), any())).thenReturn(answer(50, 10, 6));
         GeminiBotParameterProvider provider = provider("key");
 
         provider.prepare(stock);
 
-        assertThat(provider.findProposal(Persona.AGGRESSIVE, BotSide.BUYER).midPrice()).isEqualTo(10_500);
+        BotParameterProposal buyer = provider.findProposal(Persona.AGGRESSIVE, BotSide.BUYER);
+        BotParameterProposal seller = provider.findProposal(Persona.AGGRESSIVE, BotSide.SELLER);
+        assertThat(buyer.midPrice()).isEqualTo(10_000);
+        // 현재가가 적정가보다 비싸서 매도 봇이 더 많이, 매수 봇이 더 적게 주문해 가격이 돌아온다
+        assertThat(probabilityAt(seller, BotSide.SELLER, 13_000))
+                .isGreaterThan(probabilityAt(buyer, BotSide.BUYER, 13_000));
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(client).generateJson(prompt.capture(), any());
+        assertThat(prompt.getValue()).contains("현재가 13,000원, 적정가 10,000원");
+    }
+
+    @Test
+    void 저장된_적정가가_있으면_그_값을_중심으로_쓴다() {
+        stock.updateFairPrice(10_600);
+        when(client.generateJson(anyString(), any())).thenReturn(answer(50, 10, 6));
+        GeminiBotParameterProvider provider = provider("key");
+
+        provider.prepare(stock);
+
+        assertThat(provider.findProposal(Persona.AGGRESSIVE, BotSide.BUYER).midPrice()).isEqualTo(10_600);
+    }
+
+    @Test
+    void 뉴스가_있는_날에만_뉴스_영향만큼_중심을_옮기고_한도는_5퍼센트다() {
+        EventReactionProvider events = mock(EventReactionProvider.class);
+        when(eventProvider.getIfAvailable()).thenReturn(events);
+        ActiveEventReaction news = new ActiveEventReaction(7L, EventCategory.POLICY, "정부, 디지털 산업 지원",
+                Sector.IT, 3, new BigDecimal("1.000"), 0);
+        when(events.findActiveReactions(any(), any())).thenReturn(List.of(news));
+        when(client.generateJson(anyString(), any())).thenReturn(withNews(answer(50, 10, 6), 3));
+        GeminiBotParameterProvider provider = provider("key");
+
+        provider.prepare(stock);
+
+        assertThat(provider.findProposal(Persona.AGGRESSIVE, BotSide.BUYER).midPrice()).isEqualTo(10_300);
+
+        // 한도(±5%)를 넘는 값은 한도로 맞춘다
+        when(client.generateJson(anyString(), any())).thenReturn(withNews(answer(50, 10, 6), -12));
+        provider.prepare(stock);
+        assertThat(provider.findProposal(Persona.AGGRESSIVE, BotSide.BUYER).midPrice()).isEqualTo(9_500);
+    }
+
+    @Test
+    void 뉴스가_없는_날에는_LLM이_뉴스_영향을_줘도_무시한다() {
+        when(client.generateJson(anyString(), any())).thenReturn(withNews(answer(50, 10, 6), 4));
+        GeminiBotParameterProvider provider = provider("key");
+
+        provider.prepare(stock);
+
+        assertThat(provider.findProposal(Persona.AGGRESSIVE, BotSide.BUYER).midPrice()).isEqualTo(10_000);
     }
 
     @Test
@@ -300,6 +350,10 @@ class GeminiBotParameterProviderTest {
     private static double probabilityAt(BotParameterProposal proposal, BotSide side, long price) {
         return BotDecisionMaker.orderProbability(new DecisionParameter(
                 proposal.midPrice(), proposal.priceStep(), proposal.ratePerMinute()), side, price);
+    }
+
+    private static String withNews(String answer, double percent) {
+        return "{\"newsReason\":\"시험\",\"newsImpactPercent\":" + percent + "," + answer.substring(1);
     }
 
     // 봇 6개에 같은 값을 넣은 응답
