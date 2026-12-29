@@ -26,16 +26,6 @@ export function Empty({title, children}) {
   return <div className="empty-state"><Icon name="exchange" size={26}/><b>{title}</b>{children && <span>{children}</span>}</div>;
 }
 
-/** 백엔드 API가 아직 없는 기능의 준비 상태. apis는 pending-apis.mjs의 항목 배열. */
-export function PendingFeature({title, apis = [], children}) {
-  return <div className="empty-state pending-feature" role="status">
-    <Icon name="clock" size={26}/>
-    <b>{title}</b>
-    <span>{children || '백엔드 API가 준비되면 이 화면에 실제 데이터가 표시돼요.'}</span>
-    {!!apis.length && <ul className="pending-apis">{apis.map(api => <li key={api.path}><code>{api.method} {api.path}</code> {api.purpose}</li>)}</ul>}
-  </div>;
-}
-
 /** 여는 동안 .app-shell을 inert로 막으므로, 창까지 막히지 않게 body 바로 아래에 그린다. */
 export function Modal({title, children, onClose, busy}) {
   const ref = useRef(null), close = useRef(onClose);

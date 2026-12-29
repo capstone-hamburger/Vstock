@@ -1,8 +1,7 @@
 import React, {useEffect, useState} from 'react';
-import {Emblem, Empty, Icon, PendingFeature} from './common.jsx';
+import {Emblem, Empty, Icon} from './common.jsx';
 import {fmt, money, serverDateTime} from '../lib/format.mjs';
 import {canCancel, isOpen, orderStatus} from '../lib/orders.mjs';
-import {pendingApis} from '../api/pending-apis.mjs';
 
 /** 펼친 주문의 체결 목록. 체결 수량이 바뀌면 다시 받는다. */
 function TradeRows({order, fetchTrades}) {
@@ -36,7 +35,7 @@ function TradeRows({order, fetchTrades}) {
 
 /**
  * 주문 내역. history가 있으면 서버 목록(GET /users/me/orders)을 미체결·전체로 나눠 보여 주고,
- * 없으면(서버가 아직 404, 발표용 화면) orders로 받은 주문만 보여 준다.
+ * 없으면(서버 목록 API가 404, 발표용 화면) orders로 받은 주문만 보여 준다.
  */
 export default function Orders({orders, history, stocks, onSelect, onCancel, disabled, presentation = false}) {
   const [tab, setTab] = useState(presentation ? 'all' : 'open');
@@ -95,7 +94,7 @@ export default function Orders({orders, history, stocks, onSelect, onCancel, dis
       {feed.nextCursor != null && <button className="button secondary small" onClick={() => feed.feed.loadMore()} disabled={feed.loadingMore}>{feed.loadingMore ? '불러오는 중…' : '더보기'}</button>}
     </div>}
     {!history && !presentation && <div className="history-actions">
-      <PendingFeature title="주문 내역 조회 준비 중" apis={[pendingApis.orders, pendingApis.orderTrades]}>서버에서 주문 목록을 받지 못해 이 화면에서 접수·취소한 주문의 응답만 표시해요.</PendingFeature>
+      <p role="status" className="muted">서버에서 주문 목록을 받지 못해 이 화면에서 접수·취소한 주문만 표시해요.</p>
     </div>}
   </section>;
 }

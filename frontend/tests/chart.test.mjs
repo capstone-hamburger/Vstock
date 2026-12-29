@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {aggregateCandles, bucketStart, chartTime, epochToServerTime, mergeCandle, newsMarkers, seriesFromResponse, serverTimeToEpoch} from '../src/lib/chart.mjs';
+import {aggregateCandles, bucketStart, chartTime, clusterMarkers, epochToServerTime, mergeCandle, newsMarkers, seriesFromResponse, serverTimeToEpoch} from '../src/lib/chart.mjs';
 import {applyPrice} from '../src/hooks.js';
 
 const candle = (time, close, seq, extra = {}) => ({time, open: close, high: close, low: close, close, volume: 1, finalized: false, seq, ...extra});
@@ -70,4 +70,14 @@ test('일봉에서는 같은 날 뉴스가 그날 봉 하나에 모인다', () =
   const candles = [{time: day, open: 1, high: 1, low: 1, close: 1, volume: 1}, {time: day + 86400, open: 1, high: 1, low: 1, close: 1, volume: 1}];
   const markers = newsMarkers(candles, [{id: 1, publishedAt: '2027-01-04T09:00:00'}, {id: 2, publishedAt: '2027-01-04T15:00:00'}, {id: 3, publishedAt: '2027-01-05T09:00:00'}], '1d');
   assert.deepEqual(markers.map(m => [m.index, m.items.length]), [[0, 2], [1, 1]]);
+});
+
+test('화면에서 겹치는 뉴스 표시는 하나로 묶고 멀리 떨어진 표시는 따로 둔다', () => {
+  const markers = [{index: 10, items: [{id: 1}]}, {index: 11, items: [{id: 2}]}, {index: 12, items: [{id: 3}]}, {index: 30, items: [{id: 4}]}];
+  // 봉 간격 6: 10·11·12번은 6씩 떨어져 겹치고, 30번은 108 떨어져 있다
+  assert.deepEqual(clusterMarkers(markers, 6).map(c => [c.index, c.indices, c.items.map(n => n.id)]),
+    [[12, [10, 11, 12], [1, 2, 3]], [30, [30], [4]]]);
+  // 봉 간격이 넓으면(일봉 등) 이웃해도 따로 둔다
+  assert.equal(clusterMarkers(markers, 20).length, 4);
+  assert.deepEqual(clusterMarkers([], 6), []);
 });
