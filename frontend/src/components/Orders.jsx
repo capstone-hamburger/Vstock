@@ -70,7 +70,7 @@ export default function Orders({orders, history, stocks, onSelect, onCancel, dis
             onClick={history ? event => { if (!event.target.closest('button')) toggle(order.id); } : undefined}>
             <td><button className="table-stock" onClick={() => onSelect(order.stockId)}><Emblem stock={stock ?? {name}} small/><span><b>{name}</b><small>주문 #{order.id}</small></span></button></td>
             <td data-label="구분" className={order.side === 'buy' ? 'up' : 'down'}>{order.side === 'buy' ? '매수' : '매도'}</td>
-            <td data-label="주문 가격">{money(order.price)}<small className="order-lifetime">지정가 · 취소할 때까지</small></td>
+            <td data-label="주문 가격">{money(order.price)}<small className="order-lifetime">지정가 · 당일</small></td>
             <td data-label="주문 / 체결 / 잔량">{fmt(order.quantity)}주 <span className="muted">/ {fmt(order.filled)}주</span>
               <small className="order-remaining">잔량 {fmt(order.remaining)}주</small>
               {order.averagePrice != null && <small className="order-average">평균 {money(order.averagePrice)}</small>}</td>

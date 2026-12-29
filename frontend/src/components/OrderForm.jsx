@@ -46,7 +46,7 @@ export default function OrderForm({stock, price, setPrice, onOrder, disabled, pr
       <label className="form-field"><span className="label-row">주문 수량 <span>{account ? side === 'sell' ? `매도 가능 ${fmt(sellable || 0)}주` : `최대 ${fmt(maxBuy)}주` : '잔고 확인 중'}</span></span><div className="input-shell"><input type="number" min="1" step="1" required value={quantity} onChange={event => setQuantity(event.target.value)} aria-label="주문 수량"/><span>주</span><div className="stepper"><button type="button" onClick={() => setQuantity(q => String(Math.max(1, Number(q) + 1)))} aria-label="수량 늘리기">+</button><button type="button" onClick={() => setQuantity(q => String(Math.max(1, Number(q) - 1)))} aria-label="수량 줄이기">−</button></div></div></label>
       <div className="order-cost"><span>예상 주문 금액</span><strong>{money(valid ? order.quantity * order.price : 0)}</strong></div>
       <button className={`submit-order ${side}`} disabled={disabled || !valid}>{stock.name} {side === 'buy' ? '매수' : '매도'} <Icon name="chevron" size={16}/></button>
-      <div className="order-notice"><Icon name="clock" size={13}/>{presentation ? '발표용 화면 · 주문 실행 불가' : '맞는 상대 주문이 있으면 체결돼요. 남은 수량은 취소할 때까지 유지돼요.'}</div>
+      <div className="order-notice"><Icon name="clock" size={13}/>{presentation ? '발표용 화면 · 주문 실행 불가' : '맞는 상대 주문이 있으면 체결돼요. 남은 수량은 장이 끝나면 자동으로 취소돼요.'}</div>
     </form>
     <div className="wallet-summary">
       {account ? <>

@@ -260,7 +260,7 @@ function Market({session, onSessionLost, onLogout}) {
         <div className="modal-body">
           <Emblem stock={modalStock}/>
           <p className="modal-lead"><b>{fmt(modal.order.quantity)}주</b>를 {money(modal.order.price)}에 {modal.order.side === 'buy' ? '매수' : '매도'}{pendingOrder ? ' 주문' : '할까요?'}</p>
-          <div className="modal-summary"><span>종목<b>{stockName(modal.order.stockId)}</b></span><span>주문 방식<b>지정가</b></span><span>주문 유효기간<b>취소할 때까지 유지</b></span><span>예상 금액<b>{money(modal.order.quantity * modal.order.price)}</b></span></div>
+          <div className="modal-summary"><span>종목<b>{stockName(modal.order.stockId)}</b></span><span>주문 방식<b>지정가</b></span><span>주문 유효기간<b>오늘 장 마감까지</b></span><span>예상 금액<b>{money(modal.order.quantity * modal.order.price)}</b></span></div>
           <p className="muted">{pendingOrder ? '같은 주문을 다시 보내요. 앞선 요청이 접수되지 않았다면 이번에 접수될 수 있어요.' : '가상 자금으로 진행하는 모의 거래예요.'}</p>
         </div>
         <div className="modal-actions">
@@ -277,7 +277,7 @@ function Market({session, onSessionLost, onLogout}) {
       </div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy || !canCancel(cancelTarget)} onClick={() => cancelOrder(cancelTarget)}>{busy ? '취소 중…' : '주문 취소하기'}</button></div></>}
       {modal.type === 'company' && <><CompanyProfile stock={modal.stock}/><div className="modal-actions"><button className="button primary" onClick={close}>확인했어요</button></div></>}
       {modal.type === 'logout' && <><div className="modal-body"><p>현재 계정에서 로그아웃할까요? 미체결 주문은 시장에 유지돼요.</p></div><div className="modal-actions"><button className="button secondary" onClick={close} disabled={busy}>돌아가기</button><button className="button primary" disabled={busy} onClick={async () => { setBusy(true); try { await onLogout(); } finally { setBusy(false); } }}>로그아웃</button></div></>}
-      {modal.type === 'guide' && <><div className="modal-body"><div className="guide-steps"><div><b>01</b><span><strong>시장을 읽어보세요</strong>가상 기업의 차트와 현재가를 살펴보세요. 체결이 일어나면 실시간으로 갱신돼요.</span></div><div><b>02</b><span><strong>나의 판단으로 주문하세요</strong>원하는 가격과 수량으로 지정가 주문을 넣어요. 남은 수량은 직접 취소할 때까지 유지돼요.</span></div><div><b>03</b><span><strong>자산과 성과를 기록하세요</strong>내 자산 화면에서 총자산·보유 종목·일별 추이를 확인해요. 투자 대회에서 다른 투자자와 수익률을 비교해 보세요.</span></div></div><p className="guide-note">실제 주식이나 현금을 거래하지 않아요. 가격은 서버의 주문 체결 결과로 결정돼요.</p></div><div className="modal-actions"><button className="button primary" onClick={close}>이해했어요</button></div></>}
+      {modal.type === 'guide' && <><div className="modal-body"><div className="guide-steps"><div><b>01</b><span><strong>시장을 읽어보세요</strong>가상 기업의 차트와 현재가를 살펴보세요. 체결이 일어나면 실시간으로 갱신돼요.</span></div><div><b>02</b><span><strong>나의 판단으로 주문하세요</strong>원하는 가격과 수량으로 지정가 주문을 넣어요. 체결되지 않은 수량은 장이 끝나면 자동으로 취소돼요.</span></div><div><b>03</b><span><strong>자산과 성과를 기록하세요</strong>내 자산 화면에서 총자산·보유 종목·일별 추이를 확인해요. 투자 대회에서 다른 투자자와 수익률을 비교해 보세요.</span></div></div><p className="guide-note">실제 주식이나 현금을 거래하지 않아요. 가격은 서버의 주문 체결 결과로 결정돼요.</p></div><div className="modal-actions"><button className="button primary" onClick={close}>이해했어요</button></div></>}
     </Modal>}
   </>;
 }
