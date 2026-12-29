@@ -60,6 +60,9 @@ public interface EventRepository extends JpaRepository<Event, Long> {
             """)
     List<Event> findActiveCandidates(@Param("now") LocalDateTime now, @Param("earliest") LocalDateTime earliest);
 
+    /** status이고 예정 시각이 after보다 뒤인 사건이 있는지. 연간 일정이 남아 있는지 볼 때 쓴다. */
+    boolean existsByStatusAndScheduledAtAfter(EventStatus status, LocalDateTime after);
+
     default List<Event> findActiveAt(LocalDateTime now) {
         return findActiveCandidates(now, now.minusDays(Event.MAX_DURATION_DAYS)).stream()
                 .filter(event -> event.isActiveAt(now))
