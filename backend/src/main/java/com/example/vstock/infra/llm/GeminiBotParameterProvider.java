@@ -251,7 +251,7 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
     }
 
     /**
-     * 오늘 진행 중인 사건 중 이 종목 섹터나 시장 전체에 해당하는 것과, 페르소나별 반응 강도.
+     * 지금 진행 중인 사건 중 이 종목 섹터나 시장 전체에 해당하는 것과, 페르소나별 반응 강도.
      * 사건은 가격을 직접 바꾸지 않고 여기서 봇 값에만 반영된다. 조회에 실패해도 봇 값은 정한다(사건 없이).
      */
     private List<EventLine> findTodayEvents(Stock stock) {
@@ -260,11 +260,12 @@ public class GeminiBotParameterProvider implements BotParameterProvider {
             return List.of();
         }
         try {
-            LocalDate today = LocalDate.now(clock);
+            // 지금 공개 중인 사건. 장중에 뉴스가 공개되면 다시 불려 그 뉴스도 들어간다
+            LocalDateTime now = LocalDateTime.now(clock);
             Map<Long, ActiveEventReaction> events = new LinkedHashMap<>();
             Map<Long, Map<Persona, BigDecimal>> sensitivities = new HashMap<>();
             for (Persona persona : Persona.values()) {
-                for (ActiveEventReaction reaction : provider.findActiveReactions(persona, today)) {
+                for (ActiveEventReaction reaction : provider.findActiveReactions(persona, now)) {
                     if (reaction.affectedSector() != null && reaction.affectedSector() != stock.getSector()) {
                         continue;
                     }
