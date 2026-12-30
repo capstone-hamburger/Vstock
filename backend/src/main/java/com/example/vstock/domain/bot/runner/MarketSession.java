@@ -47,6 +47,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   엔진이 준비됐으면: ① 봇 미체결 주문 정리(재시작 대비) → ③ 봇 시작
  *   엔진이 준비되지 않았으면 봇은 대기하고, 준비되는 대로 ①·③을 한다
  * 장중
+ *   뉴스가 공개되면 봇 파라미터를 지금 공개된 뉴스로 다시 정하고 봇 주문을 정리한 뒤 새 값으로 다시 시작한다
+ *   ({@link #requestParameterRefresh}). 마감 처리(회원 주문 취소·기준가·적정가)는 하지 않는다
  *   엔진 연결이 끊기면 봇만 중지한다 (끊긴 동안에는 엔진에 취소를 보낼 수 없다)
  *   엔진이 다시 준비되면 봇 주문을 엔진을 거쳐 전부 취소하고 봇을 다시 시작한다
  *   봇이 거래할 수 없는 가격에 묶이면 현재가를 되돌리고 봇을 다시 시작한다 ({@link MarketPriceRecovery})
@@ -89,6 +91,9 @@ public class MarketSession {
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().name("market-session").daemon(true).factory());
     private final AtomicBoolean tickQueued = new AtomicBoolean();
+    private final AtomicBoolean refreshQueued = new AtomicBoolean();
+    /** 뉴스가 한꺼번에 공개되면(같은 분 여러 건) 이벤트가 연달아 오므로, 잠깐 모았다가 한 번만 다시 정한다. */
+    static final long REFRESH_GATHER_MILLIS = 1_000L;
 
     private boolean open;
     private Stock stock;
@@ -140,6 +145,56 @@ public class MarketSession {
         });
     }
 
+    /**
+     * 장중 봇 파라미터 재계산을 전용 스레드에 넘긴다(LLM 호출을 기다리므로). 같은 분에 뉴스가 여러 건 공개돼
+     * 여러 번 요청해도, 첫 요청 뒤 {@link #REFRESH_GATHER_MILLIS} 안에 온 요청은 한 번으로 합친다.
+     */
+    public void requestParameterRefresh(String reason) {
+        if (!refreshQueued.compareAndSet(false, true)) {
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                Thread.sleep(REFRESH_GATHER_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                refreshQueued.set(false);
+                return;
+            }
+            refreshQueued.set(false);
+            try {
+                refreshParameters(reason);
+            } catch (RuntimeException e) {
+                log.error("장중 봇 파라미터 재계산 실패 reason={}", reason, e);
+            }
+        });
+    }
+
+    /**
+     * 장중에 봇 파라미터를 다시 정한다. 개장 때와 같은 절차(② 받기·검증·저장)로 지금 공개된 뉴스를 반영하고,
+     * 봇이 돌고 있으면 멈춰 봇 주문을 정리한 뒤 새 값으로 다시 시작한다. 장이 닫혀 있으면 아무것도 하지 않는다.
+     *
+     * @return 다시 정했으면 true
+     */
+    public synchronized boolean refreshParameters(String reason) {
+        if (!open) {
+            return false;
+        }
+        LocalDate today = LocalDate.now(clock);
+        MarketHours hours = marketHoursService.findMarketHours();
+        stock = stockRepository.findById(stock.getStockId()).orElse(stock);
+        botParameterService.prepareTodayParameters(stock);
+        Map<Long, DecisionParameter> parameters = botParameterService.applyTodayParameters(
+                stock, LocalDateTime.now(clock), today.atTime(hours.closeTime()));
+        todayBots = runningBots(parameters);
+        log.info("장중 봇 파라미터 재계산: {} stockId={} 봇 {}개", reason, stock.getStockId(), todayBots.size());
+        if (botRunner.isRunning()) {
+            botRunner.stop();
+            syncBotsWithEngine();
+        }
+        return true;
+    }
+
     /** 현재 시각과 엔진 상태에 맞게 개장·폐장하거나 봇을 켜고 끈다. */
     public synchronized void tick() {
         LocalDateTime now = LocalDateTime.now(clock);
@@ -174,11 +229,7 @@ public class MarketSession {
         botParameterService.prepareTodayParameters(stock);
         Map<Long, DecisionParameter> parameters = botParameterService.applyTodayParameters(
                 stock, today.atTime(hours.openTime()), today.atTime(hours.closeTime()));
-        todayBots = botRepository.findAllById(parameters.keySet()).stream()
-                .sorted(Comparator.comparing(Bot::getBotId))
-                .map(bot -> new RunningBot(bot, parameters.get(bot.getBotId()),
-                        botProperties.orderPriceBand(bot.getPersona())))
-                .toList();
+        todayBots = runningBots(parameters);
         marketLogRecorder.startDay(now, stock.getBasePrice(), parametersByPersona(parameters));
         open = true;
         waitingForEngine = false;
@@ -289,6 +340,14 @@ public class MarketSession {
         log.info("폐장: stockId={} 종가={} → 다음 날 기준가 {}", stockId, closePrice, nextBasePrice);
         // ⑤ 폐장 후속 작업(회원 일별 자산 기록 등). 장 상태를 모두 정리한 뒤에 알린다
         events.publishEvent(new MarketClosedEvent(LocalDateTime.now(clock).toLocalDate(), stockId, closePrice));
+    }
+
+    private List<RunningBot> runningBots(Map<Long, DecisionParameter> parameters) {
+        return botRepository.findAllById(parameters.keySet()).stream()
+                .sorted(Comparator.comparing(Bot::getBotId))
+                .map(bot -> new RunningBot(bot, parameters.get(bot.getBotId()),
+                        botProperties.orderPriceBand(bot.getPersona())))
+                .toList();
     }
 
     private Map<Persona, Map<BotSide, DecisionParameter>> parametersByPersona(Map<Long, DecisionParameter> parameters) {
