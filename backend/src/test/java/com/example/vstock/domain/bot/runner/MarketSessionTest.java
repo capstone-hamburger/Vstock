@@ -215,6 +215,72 @@ class MarketSessionTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void 장중에_뉴스로_파라미터를_다시_정하면_봇_주문을_정리하고_새_값으로_다시_시작한다() {
+        clock.set(TODAY_OPEN);
+        session.tick();
+        when(botParameterService.applyTodayParameters(any(), any(), any())).thenReturn(Map.of(
+                1L, new DecisionParameter(10_300, 10, 6), 2L, new DecisionParameter(10_400, 40, 1)));
+        clock.set(TODAY_OPEN.plusHours(1));
+
+        assertThat(session.refreshParameters("뉴스 공개")).isTrue();
+
+        InOrder order = inOrder(botParameterService, botRunner, botOrderService);
+        order.verify(botParameterService).prepareTodayParameters(stock);
+        order.verify(botParameterService).applyTodayParameters(stock, TODAY_OPEN.plusHours(1), TODAY_CLOSE);
+        order.verify(botRunner).stop();
+        order.verify(botOrderService).cancelAllOrders(STOCK_ID);
+        org.mockito.ArgumentCaptor<List<RunningBot>> bots = org.mockito.ArgumentCaptor.forClass(List.class);
+        order.verify(botRunner).start(eq(stock), bots.capture());
+        assertThat(bots.getValue()).extracting(bot -> bot.parameter().midPrice()).containsExactly(10_300L, 10_400L);
+        assertThat(running.get()).isTrue();
+        assertThat(session.isOpen()).isTrue();
+        // 폐장 처리(회원 주문 취소·기준가·폐장 이벤트)는 하지 않는다
+        verify(userOrderExpiryService, never()).cancelAllOrders(any());
+        verify(events, never()).publishEvent(any());
+    }
+
+    @Test
+    void 뉴스가_연달아_공개돼도_한_번만_다시_정한다() throws Exception {
+        clock.set(TODAY_OPEN);
+        session.tick();
+
+        session.requestParameterRefresh("뉴스 1");
+        session.requestParameterRefresh("뉴스 2");
+        session.requestParameterRefresh("뉴스 3");
+        Thread.sleep(MarketSession.REFRESH_GATHER_MILLIS + 1_500L);
+
+        // 개장 1번 + 재계산 1번
+        verify(botParameterService, times(2)).prepareTodayParameters(stock);
+    }
+
+    @Test
+    void 장이_닫혀_있으면_파라미터를_다시_정하지_않는다() {
+        clock.set(TODAY_OPEN.minusMinutes(1));
+
+        assertThat(session.refreshParameters("뉴스 공개")).isFalse();
+
+        verify(botParameterService, never()).prepareTodayParameters(any());
+        verify(botRunner, never()).start(any(), anyList());
+    }
+
+    @Test
+    void 엔진이_준비되지_않았으면_새_값만_정해_두고_준비되면_그_값으로_시작한다() {
+        when(gateway.isReady(STOCK_ID)).thenReturn(false);
+        clock.set(TODAY_OPEN);
+        session.tick();
+        when(botParameterService.applyTodayParameters(any(), any(), any())).thenReturn(Map.of(
+                1L, new DecisionParameter(10_300, 10, 6), 2L, new DecisionParameter(10_400, 40, 1)));
+
+        session.refreshParameters("뉴스 공개");
+        verify(botRunner, never()).start(any(), anyList());
+
+        when(gateway.isReady(STOCK_ID)).thenReturn(true);
+        session.tick();
+        verify(botRunner).start(eq(stock), org.mockito.ArgumentMatchers.argThat(bots -> bots.get(0).parameter().midPrice() == 10_300));
+    }
+
+    @Test
     void 엔진이_다시_연결되면_봇_주문을_엔진을_거쳐_취소하고_재시작한다() {
         clock.set(TODAY_OPEN);
         session.tick();

@@ -62,8 +62,8 @@ class UserAuthControllerTest {
                 .andExpect(jsonPath("$.userId").isNumber())
                 .andExpect(jsonPath("$.email").value(EMAIL))
                 .andExpect(jsonPath("$.name").value("가입자"))
-                .andExpect(jsonPath("$.balance").value(UserService.INITIAL_BALANCE))
-                .andExpect(jsonPath("$.investment").value(UserService.INITIAL_BALANCE))
+                .andExpect(jsonPath("$.balance").value(1_000_000))
+                .andExpect(jsonPath("$.investment").value(1_000_000))
                 .andExpect(jsonPath("$.password").doesNotExist());
 
         User saved = userRepository.findByEmail(EMAIL).orElseThrow();

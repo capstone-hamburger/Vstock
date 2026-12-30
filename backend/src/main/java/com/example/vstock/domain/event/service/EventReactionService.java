@@ -96,8 +96,9 @@ public class EventReactionService implements EventReactionProvider {
 
     @Override
     @Transactional(readOnly = true)
-    public List<ActiveEventReaction> findActiveReactions(Persona persona, LocalDate date) {
-        List<Event> active = eventRepository.findActiveAt(date.atTime(botProperties.market().openTime()));
+    public List<ActiveEventReaction> findActiveReactions(Persona persona, LocalDateTime at) {
+        LocalDate date = at.toLocalDate();
+        List<Event> active = eventRepository.findActiveAt(at);
         if (active.isEmpty()) {
             return List.of();
         }
