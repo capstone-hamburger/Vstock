@@ -19,8 +19,8 @@ import org.springframework.web.server.ResponseStatusException;
 @RequiredArgsConstructor
 public class UserService {
 
-    /** 회원가입 시 지급하는 초기 잔고(임시값). 투자 원금도 같은 값으로 시작한다. */
-    public static final long INITIAL_BALANCE = 10_000_000L;
+    /** 회원가입 시 지급하는 초기 잔고(100만 원). 투자 원금도 같은 값으로 시작한다. */
+    public static final long INITIAL_BALANCE = 1_000_000L;
     /** BCrypt는 72바이트까지만 비교하므로 그보다 긴 비밀번호는 받지 않는다. */
     public static final int MAX_PASSWORD_BYTES = 72;
 
