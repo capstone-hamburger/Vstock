@@ -43,7 +43,7 @@ class NotificationServiceTest {
         });
         when(hub.hasSubscribers("notifications:1")).thenReturn(true);
 
-        service.onNewsPublished(new NewsPublishedEvent(7L, "금리 인하", "금리 변경", null));
+        service.onNewsPublished(new NewsPublishedEvent(7L, "금리 인하", "금리 변경", null, null));
 
         ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
         verify(hub).send(eq("notifications:1"), payload.capture());
@@ -59,7 +59,7 @@ class NotificationServiceTest {
     void 알림을_만들다_실패해도_예외를_밖으로_던지지_않는다() {
         when(userRepository.findAllUserIds()).thenThrow(new IllegalStateException("db down"));
 
-        service.onNewsPublished(new NewsPublishedEvent(7L, "금리 인하", "금리 변경", null));
+        service.onNewsPublished(new NewsPublishedEvent(7L, "금리 인하", "금리 변경", null, null));
 
         verify(hub, never()).send(any(), any());
     }

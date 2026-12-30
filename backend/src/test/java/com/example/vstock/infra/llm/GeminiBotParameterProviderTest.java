@@ -37,7 +37,6 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
@@ -91,7 +90,6 @@ class GeminiBotParameterProviderTest {
     void 오늘의_사건_중_이_종목_섹터와_시장_전체_사건과_반응_강도를_프롬프트에_넣는다() {
         EventReactionProvider events = mock(EventReactionProvider.class);
         when(eventProvider.getIfAvailable()).thenReturn(events);
-        LocalDate today = NOW.toLocalDate();
         ActiveEventReaction itNews = new ActiveEventReaction(7L, EventCategory.POLICY, "정부, 디지털 산업 지원",
                 Sector.IT, 3, new BigDecimal("1.400"), 10);
         ActiveEventReaction market = new ActiveEventReaction(8L, EventCategory.RATE_CHANGE, "기준금리 인상", null, 2,
@@ -99,7 +97,7 @@ class GeminiBotParameterProviderTest {
         ActiveEventReaction medical = new ActiveEventReaction(9L, EventCategory.PANDEMIC, "감염병 확산",
                 Sector.MEDICAL, 4, new BigDecimal("1.900"), 0);
         for (Persona persona : Persona.values()) {
-            when(events.findActiveReactions(persona, today)).thenReturn(List.of(itNews, market, medical));
+            when(events.findActiveReactions(persona, NOW)).thenReturn(List.of(itNews, market, medical));
         }
         when(client.generateJson(anyString(), any())).thenReturn(answer(50, 10, 6));
 

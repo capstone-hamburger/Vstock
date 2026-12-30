@@ -10,6 +10,10 @@ import com.example.vstock.domain.bot.entity.Persona;
 import com.example.vstock.domain.event.entity.Event;
 import com.example.vstock.domain.event.entity.EventReactionParam;
 import com.example.vstock.domain.event.entity.EventStatus;
+import com.example.vstock.domain.event.service.EventReactionService;
+import com.example.vstock.domain.stock.entity.Sector;
+import com.example.vstock.domain.event.entity.EventCategory;
+import com.example.vstock.domain.event.entity.DependencyType;
 import com.example.vstock.domain.event.repository.EventReactionParamRepository;
 import com.example.vstock.domain.event.repository.EventRepository;
 import com.example.vstock.domain.event.scheduler.AnnualEventScheduler;
@@ -114,8 +118,7 @@ class EventIntegrationTest {
         mockMvc.perform(get("/events").param("sector", "SHIPPING")).andExpect(status().isBadRequest());
 
         // 봇 연결 지점: 그날 진행 중인 사건과 페르소나 반응값
-        List<ActiveEventReaction> active = eventReactionProvider.findActiveReactions(Persona.AGGRESSIVE,
-                openAt.toLocalDate());
+        List<ActiveEventReaction> active = eventReactionProvider.findActiveReactions(Persona.AGGRESSIVE, openAt);
         assertThat(active).singleElement().satisfies(reaction -> {
             assertThat(reaction.eventId()).isEqualTo(first.getEventId());
             assertThat(reaction.delayMinutes()).isEqualTo(10);
@@ -200,10 +203,26 @@ class EventIntegrationTest {
     }
 
     @Test
+    void 장중에_공개된_사건은_그_시각부터_기본_반응값으로_봇에게_간다() {
+        LocalDateTime tenAm = LocalDateTime.of(2031, 3, 4, 10, 0);
+        Event news = new Event(DependencyType.INDEPENDENT, EventCategory.TECHNOLOGY, "장중 뉴스", "본문", Sector.IT, 3, 2,
+                tenAm);
+        em.persist(news);
+        em.flush();
+
+        assertThat(eventReactionProvider.findActiveReactions(Persona.MOMENTUM, tenAm.minusMinutes(30))).isEmpty();
+        assertThat(eventReactionProvider.findActiveReactions(Persona.MOMENTUM, tenAm.plusMinutes(1)))
+                .singleElement().satisfies(reaction -> {
+                    assertThat(reaction.eventId()).isEqualTo(news.getEventId());
+                    assertThat(reaction.sensitivity()).isEqualByComparingTo(EventReactionService.DEFAULT_SENSITIVITY);
+                });
+    }
+
+    @Test
     void 진행_중인_사건이_없으면_반응값을_만들지_않는다() {
         assertThat(dailyScheduler.run(LocalDateTime.now())).isZero();
         assertThat(reactionRepository.count()).isZero();
-        assertThat(eventReactionProvider.findActiveReactions(Persona.MOMENTUM, LocalDateTime.now().toLocalDate()))
+        assertThat(eventReactionProvider.findActiveReactions(Persona.MOMENTUM, LocalDateTime.now()))
                 .isEmpty();
     }
 
